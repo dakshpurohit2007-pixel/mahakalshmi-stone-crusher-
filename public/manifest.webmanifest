@@ -1,0 +1,17 @@
+{
+  "name": "CrusherOps — Stone Crusher Management",
+  "short_name": "CrusherOps",
+  "description": "Production Stone Crusher Management Software for Sales, Trips, Khata, Expenses, Salaries & Machinery.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F4F6",
+  "theme_color": "#17191C",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
