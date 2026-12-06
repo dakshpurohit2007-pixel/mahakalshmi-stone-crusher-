@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatINR } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
@@ -16,6 +17,7 @@ import { canAccessRoute } from '../lib/roles';
 
 export default function CustomersPage() {
   const { businessId, role } = useAuth();
+  const { showError, showSuccess } = useToast();
   const canManage = canAccessRoute(role, ['OWNER', 'MANAGER', 'ACCOUNTANT']);
 
   const [customers, setCustomers] = useState([]);
@@ -40,6 +42,7 @@ export default function CustomersPage() {
     notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [modalError, setModalError] = useState('');
 
   const loadCustomers = async () => {
     if (!businessId || !supabase) return;
@@ -141,6 +144,7 @@ export default function CustomersPage() {
 
   const openAdd = () => {
     setEditingCustomer(null);
+    setModalError('');
     setForm({
       name: '',
       mobile: '',
@@ -154,6 +158,7 @@ export default function CustomersPage() {
 
   const openEdit = (c) => {
     setEditingCustomer(c);
+    setModalError('');
     setForm({
       name: c.name,
       mobile: c.mobile || '',
@@ -168,8 +173,15 @@ export default function CustomersPage() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setModalError(msg);
+      showError(msg);
+      return;
+    }
     setSaving(true);
     setError('');
+    setModalError('');
     try {
       const payload = {
         name: form.name.trim(),
@@ -187,16 +199,21 @@ export default function CustomersPage() {
           .eq('id', editingCustomer.id)
           .eq('business_id', businessId);
         if (err) throw err;
+        showSuccess('Customer updated successfully.');
       } else {
         const { error: err } = await supabase
           .from('customers')
           .insert({ ...payload, business_id: businessId });
         if (err) throw err;
+        showSuccess('Customer added successfully.');
       }
       setModalOpen(false);
       await loadCustomers();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to save customer.';
+      setModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSaving(false);
     }
@@ -389,6 +406,11 @@ export default function CustomersPage() {
               </button>
             </div>
             <form onSubmit={handleSave} className="p-5 space-y-3.5 text-sm">
+              {modalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Customer Name *</label>
                 <input

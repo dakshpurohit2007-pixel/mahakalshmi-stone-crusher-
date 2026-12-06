@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, newIdempotencyKey, todayISO } from '../lib/formatters';
 import { fromPaise, mulRateQty, toPaise } from '../lib/money';
@@ -43,6 +44,7 @@ function shiftWeek(weekStartStr, deltaDays) {
 
 export default function WeeklySalaryPage() {
   const { business, businessId, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
   const weekStartDay = settings?.weekly_salary_start_day ?? 1;
 
@@ -202,9 +204,12 @@ export default function WeeklySalaryPage() {
       });
       if (rpcErr) throw rpcErr;
       setEditRec(null);
+      showSuccess('Weekly salary recalculated.');
       await loadWeekRecords(weekStart, weekEnd);
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to update salary record.';
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingEdit(false);
     }
@@ -226,11 +231,15 @@ export default function WeeklySalaryPage() {
     e.preventDefault();
     const amt = Number(payForm.amount || 0);
     if (amt <= 0) {
-      setError('Payment amount must be greater than zero.');
+      const msg = 'Payment amount must be greater than zero.';
+      setError(msg);
+      showError(msg);
       return;
     }
     if (amt > Number(payRec.remaining_balance)) {
-      setError(`Payment cannot exceed remaining payable (${formatINR(payRec.remaining_balance)}).`);
+      const msg = `Payment cannot exceed remaining payable (${formatINR(payRec.remaining_balance)}).`;
+      setError(msg);
+      showError(msg);
       return;
     }
 
@@ -250,10 +259,14 @@ export default function WeeklySalaryPage() {
       if (rpcErr) throw rpcErr;
       setPayRec(null);
       setIdempotencyKey(newIdempotencyKey());
-      setNotice(`Paid ${formatINR(amt)} to ${payRec.employees?.name}.`);
+      const msg = `Paid ${formatINR(amt)} to ${payRec.employees?.name}.`;
+      setNotice(msg);
+      showSuccess(msg);
       await loadWeekRecords(weekStart, weekEnd);
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to record salary payment.';
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingPay(false);
     }

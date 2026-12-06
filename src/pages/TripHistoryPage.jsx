@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatCFT, formatDate, formatINR, todayISO } from '../lib/formatters';
 import { addMoney, mulRateQty, subMoney } from '../lib/money';
@@ -18,6 +19,7 @@ import { canAccessRoute } from '../lib/roles';
 
 export default function TripHistoryPage() {
   const { businessId, role, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
   const canEdit = canAccessRoute(role, ['OWNER', 'MANAGER']);
   const isOwner = role === 'OWNER';
@@ -169,9 +171,11 @@ export default function TripHistoryPage() {
       });
       if (rpcErr) throw rpcErr;
       setEditTrip(null);
+      showSuccess('Trip updated.');
       await loadData();
     } catch (err) {
       setError(err.message);
+      showError(err.message);
     } finally {
       setSavingEdit(false);
     }
@@ -192,9 +196,11 @@ export default function TripHistoryPage() {
       if (rpcErr) throw rpcErr;
       setReverseTrip(null);
       setReverseReason('');
+      showSuccess('Trip reversed and logged.');
       await loadData();
     } catch (err) {
       setError(err.message);
+      showError(err.message);
     } finally {
       setReversing(false);
     }

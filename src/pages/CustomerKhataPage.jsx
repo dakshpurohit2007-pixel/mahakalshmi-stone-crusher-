@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatCFT, formatDate, formatINR, newIdempotencyKey, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
@@ -17,6 +18,7 @@ import { canAccessRoute } from '../lib/roles';
 export default function CustomerKhataPage() {
   const { id } = useParams();
   const { business, businessId, role, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
   const canRecordPayment = canAccessRoute(role, ['OWNER', 'ACCOUNTANT']);
   const isOwner = role === 'OWNER';
@@ -39,6 +41,7 @@ export default function CustomerKhataPage() {
   });
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey());
   const [savingPay, setSavingPay] = useState(false);
+  const [payModalError, setPayModalError] = useState('');
 
   const loadKhata = async () => {
     if (!businessId || !id || !supabase) return;
@@ -176,11 +179,14 @@ export default function CustomerKhataPage() {
   const handleRecordPayment = async (e) => {
     e.preventDefault();
     if (!Number(payForm.amount) || Number(payForm.amount) <= 0) {
-      setError('Payment amount must be greater than zero.');
+      const msg = 'Payment amount must be greater than zero.';
+      setPayModalError(msg);
+      showError(msg);
       return;
     }
     setSavingPay(true);
     setError('');
+    setPayModalError('');
     try {
       const { error: rpcErr } = await supabase.rpc('record_customer_payment', {
         p_business_id: businessId,
@@ -197,6 +203,7 @@ export default function CustomerKhataPage() {
       if (rpcErr) throw rpcErr;
 
       setPayModalOpen(false);
+      showSuccess('Customer payment recorded and Khata updated.');
       setIdempotencyKey(newIdempotencyKey());
       setPayForm({
         payment_date: todayISO(),
@@ -208,7 +215,10 @@ export default function CustomerKhataPage() {
       });
       await loadKhata();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to record payment.';
+      setPayModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingPay(false);
     }
@@ -412,6 +422,11 @@ export default function CustomerKhataPage() {
               </button>
             </div>
             <form onSubmit={handleRecordPayment} className="p-5 space-y-3.5 text-sm">
+              {payModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {payModalError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-gray-700 mb-1">Payment Date *</label>

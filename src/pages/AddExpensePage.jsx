@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, FileUp, Plus, Wallet } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatINR, newIdempotencyKey, todayISO } from '../lib/formatters';
 
@@ -15,6 +16,7 @@ export const EXPENSE_CATEGORIES = [
 
 export default function AddExpensePage() {
   const { businessId } = useAuth();
+  const { showError, showSuccess } = useToast();
 
   const [machinery, setMachinery] = useState([]);
   const [vehicles, setVehicles] = useState([]);
@@ -79,12 +81,20 @@ export default function AddExpensePage() {
     setError('');
     setCreatedExpense(null);
 
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setError(msg);
+      showError(msg);
+      return;
+    }
     if (!form.description.trim()) {
       setError('Description is required.');
+      showError('Description is required.');
       return;
     }
     if (Number(form.amount) <= 0) {
       setError('Expense amount must be greater than zero.');
+      showError('Expense amount must be greater than zero.');
       return;
     }
 
@@ -122,6 +132,7 @@ export default function AddExpensePage() {
       if (rpcErr) throw rpcErr;
 
       setCreatedExpense({ ...data, amount: Number(form.amount), category: form.category });
+      showSuccess(`Expense ${data?.expense_code || ''} saved!`);
       setIdempotencyKey(newIdempotencyKey());
       setForm((prev) => ({
         ...prev,
@@ -132,7 +143,9 @@ export default function AddExpensePage() {
       }));
       setReceiptFile(null);
     } catch (err) {
-      setError(err?.message || 'Failed to save expense.');
+      const msg = err?.message || 'Failed to save expense.';
+      setError(msg);
+      showError(msg);
     } finally {
       setSubmitting(false);
     }

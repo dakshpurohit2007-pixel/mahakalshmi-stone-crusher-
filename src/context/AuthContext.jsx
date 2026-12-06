@@ -29,6 +29,19 @@ export function AuthProvider({ children }) {
 
       const { data, error } = await supabase.rpc('get_my_workspace');
       if (error) throw error;
+
+      // Safety fallback: if profiles row is still missing on older SQL deployments, ensure it cleanly
+      if (data?.authenticated && !data?.profile && activeSession?.user) {
+        await supabase.from('profiles').upsert({
+          id: activeSession.user.id,
+          email: activeSession.user.email || null,
+          full_name:
+            activeSession.user.user_metadata?.full_name ||
+            (activeSession.user.email ? activeSession.user.email.split('@')[0] : 'User'),
+          phone: activeSession.user.user_metadata?.phone || null,
+        });
+      }
+
       setBusinessInitialized(Boolean(data?.business_initialized));
       setWorkspace(data);
     } catch (err) {

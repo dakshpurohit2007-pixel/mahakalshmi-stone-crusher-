@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
@@ -18,6 +19,7 @@ import { exportEmployeeSalaryStatementPDF } from '../lib/exports';
 
 export default function EmployeesPage() {
   const { business, businessId, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
 
   const [employees, setEmployees] = useState([]);
@@ -43,6 +45,7 @@ export default function EmployeesPage() {
     notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [modalError, setModalError] = useState('');
 
   // Individual Employee Salary Ledger Modal
   const [ledgerEmp, setLedgerEmp] = useState(null);
@@ -123,6 +126,7 @@ export default function EmployeesPage() {
 
   const openAdd = () => {
     setEditingEmp(null);
+    setModalError('');
     setForm({
       name: '',
       mobile: '',
@@ -138,6 +142,7 @@ export default function EmployeesPage() {
 
   const openEdit = (e) => {
     setEditingEmp(e);
+    setModalError('');
     setForm({
       name: e.name,
       mobile: e.mobile || '',
@@ -154,8 +159,15 @@ export default function EmployeesPage() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setModalError(msg);
+      showError(msg);
+      return;
+    }
     setSaving(true);
     setError('');
+    setModalError('');
     try {
       const payload = {
         name: form.name.trim(),
@@ -175,16 +187,21 @@ export default function EmployeesPage() {
           .eq('id', editingEmp.id)
           .eq('business_id', businessId);
         if (err) throw err;
+        showSuccess('Employee updated successfully.');
       } else {
         const { error: err } = await supabase
           .from('employees')
           .insert({ ...payload, business_id: businessId });
         if (err) throw err;
+        showSuccess('Employee added successfully.');
       }
       setModalOpen(false);
       await loadEmployees();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to save employee.';
+      setModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSaving(false);
     }
@@ -408,6 +425,11 @@ export default function EmployeesPage() {
               </button>
             </div>
             <form onSubmit={handleSave} className="p-5 space-y-3.5 text-sm">
+              {modalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Employee Name *</label>
                 <input

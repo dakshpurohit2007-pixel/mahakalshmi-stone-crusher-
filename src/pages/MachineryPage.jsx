@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, formatNumber, newIdempotencyKey, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
@@ -35,6 +36,7 @@ const STATUS_OPTIONS = [
 
 export default function MachineryPage() {
   const { businessId, role, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
   const canEditAssets = canAccessRoute(role, ['OWNER', 'MANAGER']);
 
@@ -67,6 +69,7 @@ export default function MachineryPage() {
     notes: '',
   });
   const [savingMach, setSavingMach] = useState(false);
+  const [machModalError, setMachModalError] = useState('');
 
   // Add/Edit Vehicle Modal
   const [vehModalOpen, setVehModalOpen] = useState(false);
@@ -81,6 +84,7 @@ export default function MachineryPage() {
     is_active: true,
   });
   const [savingVeh, setSavingVeh] = useState(false);
+  const [vehModalError, setVehModalError] = useState('');
 
   // Asset Maintenance Detail Drawer/Modal
   const [selectedAsset, setSelectedAsset] = useState(null); // { kind: 'machinery' | 'vehicle', data }
@@ -95,6 +99,7 @@ export default function MachineryPage() {
   });
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey());
   const [savingExp, setSavingExp] = useState(false);
+  const [expModalError, setExpModalError] = useState('');
 
   const loadAll = async () => {
     if (!businessId || !supabase) return;
@@ -206,6 +211,7 @@ export default function MachineryPage() {
 
   const openAddMach = () => {
     setEditingMach(null);
+    setMachModalError('');
     setMachForm({
       name: '',
       asset_type: 'Crusher machine',
@@ -220,6 +226,7 @@ export default function MachineryPage() {
 
   const openEditMach = (m) => {
     setEditingMach(m);
+    setMachModalError('');
     setMachForm({
       name: m.name,
       asset_type: m.asset_type,
@@ -235,8 +242,15 @@ export default function MachineryPage() {
   const handleSaveMachinery = async (e) => {
     e.preventDefault();
     if (!machForm.name.trim()) return;
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setMachModalError(msg);
+      showError(msg);
+      return;
+    }
     setSavingMach(true);
     setError('');
+    setMachModalError('');
     try {
       const payload = {
         name: machForm.name.trim(),
@@ -254,16 +268,21 @@ export default function MachineryPage() {
           .eq('id', editingMach.id)
           .eq('business_id', businessId);
         if (err) throw err;
+        showSuccess('Machinery updated.');
       } else {
         const { error: err } = await supabase
           .from('machinery')
           .insert({ ...payload, business_id: businessId });
         if (err) throw err;
+        showSuccess('Machinery added.');
       }
       setMachModalOpen(false);
       await loadAll();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to save machinery.';
+      setMachModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingMach(false);
     }
@@ -271,6 +290,7 @@ export default function MachineryPage() {
 
   const openAddVeh = () => {
     setEditingVeh(null);
+    setVehModalError('');
     setVehForm({
       vehicle_number: '',
       vehicle_type: vehicleTypes[0] || 'Tipper',
@@ -285,6 +305,7 @@ export default function MachineryPage() {
 
   const openEditVeh = (v) => {
     setEditingVeh(v);
+    setVehModalError('');
     setVehForm({
       vehicle_number: v.vehicle_number,
       vehicle_type: v.vehicle_type,
@@ -300,8 +321,15 @@ export default function MachineryPage() {
   const handleSaveVehicle = async (e) => {
     e.preventDefault();
     if (!vehForm.vehicle_number.trim()) return;
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setVehModalError(msg);
+      showError(msg);
+      return;
+    }
     setSavingVeh(true);
     setError('');
+    setVehModalError('');
     try {
       const payload = {
         vehicle_number: vehForm.vehicle_number.trim().toUpperCase(),
@@ -319,16 +347,21 @@ export default function MachineryPage() {
           .eq('id', editingVeh.id)
           .eq('business_id', businessId);
         if (err) throw err;
+        showSuccess('Vehicle updated.');
       } else {
         const { error: err } = await supabase
           .from('vehicles')
           .insert({ ...payload, business_id: businessId });
         if (err) throw err;
+        showSuccess('Vehicle added.');
       }
       setVehModalOpen(false);
       await loadAll();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to save vehicle.';
+      setVehModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingVeh(false);
     }
@@ -360,6 +393,7 @@ export default function MachineryPage() {
     if (!selectedAsset) return;
     setSavingExp(true);
     setError('');
+    setExpModalError('');
     try {
       const { error: rpcErr } = await supabase.rpc('record_expense', {
         p_business_id: businessId,
@@ -377,6 +411,7 @@ export default function MachineryPage() {
       if (rpcErr) throw rpcErr;
 
       setLogExpOpen(false);
+      showSuccess('Asset expense logged.');
       setIdempotencyKey(newIdempotencyKey());
       setExpForm({
         expense_date: todayISO(),
@@ -388,7 +423,10 @@ export default function MachineryPage() {
       });
       await loadAll();
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to log asset expense.';
+      setExpModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingExp(false);
     }
@@ -727,6 +765,11 @@ export default function MachineryPage() {
               </button>
             </div>
             <form onSubmit={handleSaveMachinery} className="p-5 space-y-3.5 text-sm">
+              {machModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {machModalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Machine / Asset Name *</label>
                 <input
@@ -837,6 +880,11 @@ export default function MachineryPage() {
               </button>
             </div>
             <form onSubmit={handleSaveVehicle} className="p-5 space-y-3.5 text-sm">
+              {vehModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {vehModalError}
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Vehicle Number *</label>
                 <input
@@ -998,6 +1046,11 @@ export default function MachineryPage() {
                   onSubmit={handleLogAssetExpense}
                   className="bg-amber-50/60 border border-amber-200 rounded-xl p-4 space-y-3 text-sm"
                 >
+                  {expModalError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                      {expModalError}
+                    </div>
+                  )}
                   <p className="font-bold text-[#17191C] text-xs uppercase tracking-wide">
                     Log Expense (writes once to shared Expenses register)
                   </p>

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
@@ -29,6 +30,7 @@ function startOfWeekISO(weekStartDay = 1) {
 
 export default function ExpensesPage() {
   const { business, businessId, role, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const dateFormat = settings?.date_format || 'DD/MM/YYYY';
   const weekStartDay = settings?.weekly_salary_start_day ?? 1;
   const isOwner = role === 'OWNER';
@@ -200,9 +202,11 @@ export default function ExpensesPage() {
       });
       if (rpcErr) throw rpcErr;
       setEditItem(null);
+      showSuccess('Expense updated.');
       await loadExpenses();
     } catch (err) {
       setError(err.message);
+      showError(err.message);
     } finally {
       setSavingEdit(false);
     }
@@ -223,9 +227,11 @@ export default function ExpensesPage() {
       if (rpcErr) throw rpcErr;
       setDeleteItem(null);
       setDeleteReason('');
+      showSuccess('Expense reversed and logged.');
       await loadExpenses();
     } catch (err) {
       setError(err.message);
+      showError(err.message);
     } finally {
       setDeleting(false);
     }

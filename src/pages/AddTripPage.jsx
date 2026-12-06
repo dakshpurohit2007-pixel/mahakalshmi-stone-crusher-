@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatCFT, formatINR, newIdempotencyKey, todayISO } from '../lib/formatters';
 import { mulRateQty, subMoney } from '../lib/money';
@@ -15,6 +16,7 @@ import { canAccessRoute } from '../lib/roles';
 
 export default function AddTripPage() {
   const { businessId, role, settings } = useAuth();
+  const { showError, showSuccess } = useToast();
   const canQuickAddCustomer = canAccessRoute(role, ['OWNER', 'MANAGER', 'ACCOUNTANT']);
 
   const vehicleTypes = useMemo(() => {
@@ -52,6 +54,7 @@ export default function AddTripPage() {
   const [showCustModal, setShowCustModal] = useState(false);
   const [newCust, setNewCust] = useState({ name: '', mobile: '', address: '', opening_balance: '0' });
   const [savingCust, setSavingCust] = useState(false);
+  const [custModalError, setCustModalError] = useState('');
 
   const loadMasters = async () => {
     if (!businessId || !supabase) return;
@@ -153,8 +156,15 @@ export default function AddTripPage() {
   const handleQuickAddCustomer = async (e) => {
     e.preventDefault();
     if (!newCust.name.trim()) return;
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setCustModalError(msg);
+      showError(msg);
+      return;
+    }
     setSavingCust(true);
     setError('');
+    setCustModalError('');
     try {
       const { data, error: err } = await supabase
         .from('customers')
@@ -174,8 +184,12 @@ export default function AddTripPage() {
       setForm((prev) => ({ ...prev, customer_id: data.id }));
       setNewCust({ name: '', mobile: '', address: '', opening_balance: '0' });
       setShowCustModal(false);
+      showSuccess(`Customer "${data.name}" added.`);
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || 'Failed to add customer.';
+      setCustModalError(msg);
+      setError(msg);
+      showError(msg);
     } finally {
       setSavingCust(false);
     }
@@ -186,20 +200,30 @@ export default function AddTripPage() {
     setError('');
     setCreatedTrip(null);
 
+    if (!businessId) {
+      const msg = 'Business workspace not loaded. Please refresh or run SQL setup.';
+      setError(msg);
+      showError(msg);
+      return;
+    }
     if (!form.customer_id) {
       setError('Please select a customer.');
+      showError('Please select a customer.');
       return;
     }
     if (!form.vehicle_number.trim()) {
       setError('Please enter the vehicle number.');
+      showError('Please enter the vehicle number.');
       return;
     }
     if (Number(form.quantity_cft) <= 0) {
       setError('Quantity in CFT must be greater than zero.');
+      showError('Quantity in CFT must be greater than zero.');
       return;
     }
     if (numericReceived > totalAmount) {
       setError('Amount received cannot be greater than Total Amount.');
+      showError('Amount received cannot be greater than Total Amount.');
       return;
     }
 
@@ -227,6 +251,7 @@ export default function AddTripPage() {
       if (rpcErr) throw rpcErr;
 
       setCreatedTrip(data);
+      showSuccess(`Trip ${data?.trip_code || ''} saved successfully!`);
       setIdempotencyKey(newIdempotencyKey());
       setForm((prev) => ({
         ...prev,
@@ -237,7 +262,9 @@ export default function AddTripPage() {
       }));
       loadMasters();
     } catch (err) {
-      setError(err?.message || 'Could not save trip entry.');
+      const msg = err?.message || 'Could not save trip entry.';
+      setError(msg);
+      showError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -543,6 +570,11 @@ export default function AddTripPage() {
               </button>
             </div>
             <form onSubmit={handleQuickAddCustomer} className="p-5 space-y-3.5">
+              {custModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC3545] font-medium">
+                  {custModalError}
+                </div>
+              )}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Customer Name *</label>
                 <input

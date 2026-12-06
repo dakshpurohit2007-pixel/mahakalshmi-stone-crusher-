@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { ToastProvider } from './context/ToastContext';
 import AppShell from './components/AppShell';
 import ProtectedRoute from './components/ProtectedRoute';
 import ResetPasswordModal from './components/ResetPasswordModal';
@@ -23,9 +24,10 @@ import UsersPage from './pages/UsersPage';
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ResetPasswordModal />
-      <BrowserRouter>
+    <ToastProvider>
+      <AuthProvider>
+        <ResetPasswordModal />
+        <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
 
@@ -173,5 +175,6 @@ export default function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </ToastProvider>
   );
 }

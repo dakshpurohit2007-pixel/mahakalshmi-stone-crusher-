@@ -9,11 +9,13 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { supabase } from '../lib/supabase';
 import { formatINR } from '../lib/formatters';
 
 export default function SettingsPage() {
   const { business, businessId, settings, refreshWorkspace } = useAuth();
+  const { showError, showSuccess } = useToast();
 
   // Business Details
   const [bizForm, setBizForm] = useState({
@@ -97,7 +99,14 @@ export default function SettingsPage() {
   const flashSuccess = (msg) => {
     setError('');
     setMessage(msg);
+    showSuccess(msg);
     setTimeout(() => setMessage(''), 3500);
+  };
+
+  const reportError = (err) => {
+    const msg = typeof err === 'string' ? err : err?.message || 'Action failed.';
+    setError(msg);
+    showError(msg);
   };
 
   const handleSaveBusiness = async (e) => {
@@ -119,7 +128,7 @@ export default function SettingsPage() {
       await refreshWorkspace();
       flashSuccess('Business profile updated.');
     } catch (err) {
-      setError(err.message);
+      reportError(err);
     } finally {
       setSavingBiz(false);
     }
@@ -147,7 +156,7 @@ export default function SettingsPage() {
       await refreshWorkspace();
       flashSuccess('Preferences & Vehicle Types saved.');
     } catch (err) {
-      setError(err.message);
+      reportError(err);
     } finally {
       setSavingCfg(false);
     }
@@ -190,7 +199,7 @@ export default function SettingsPage() {
       await loadMaterials();
       flashSuccess('Material type added.');
     } catch (err) {
-      setError(err.message);
+      reportError(err);
     } finally {
       setSavingMat(false);
     }
@@ -213,7 +222,7 @@ export default function SettingsPage() {
       await loadMaterials();
       flashSuccess('Material updated.');
     } catch (err) {
-      setError(err.message);
+      reportError(err);
     } finally {
       setSavingMat(false);
     }
