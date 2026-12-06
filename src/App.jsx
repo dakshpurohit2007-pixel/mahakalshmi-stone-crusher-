@@ -17,6 +17,8 @@ import ExpensesPage from './pages/ExpensesPage';
 import EmployeesPage from './pages/EmployeesPage';
 import WeeklySalaryPage from './pages/WeeklySalaryPage';
 import SalaryHistoryPage from './pages/SalaryHistoryPage';
+import MachineryPage from './pages/MachineryPage';
+import PaymentHistoryPage from './pages/PaymentHistoryPage';
 
 export default function App() {
   return (
@@ -128,11 +130,7 @@ export default function App() {
               path="/machinery"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Machinery & Vehicles"
-                    phase={4}
-                    description="Manage crusher machines, JCB, loaders, generators, and linked maintenance costs."
-                  />
+                  <MachineryPage />
                 </ProtectedRoute>
               }
             />
@@ -140,11 +138,7 @@ export default function App() {
               path="/payments"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Payment History"
-                    phase={4}
-                    description="Unified incoming and outgoing payment history with zero double-counting."
-                  />
+                  <PaymentHistoryPage />
                 </ProtectedRoute>
               }
             />

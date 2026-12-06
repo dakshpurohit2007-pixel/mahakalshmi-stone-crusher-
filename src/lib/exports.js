@@ -304,6 +304,72 @@ export function exportEmployeeSalaryStatementPDF({
   doc.save(`salary_statement_${safeName}.pdf`);
 }
 
+export function exportPaymentHistoryPDF({
+  business,
+  transactions,
+  totals,
+  filterSummary,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 297, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`${businessName} — Unified Payment History`, 14, 11);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text(
+    `${filterSummary}   |   Inflow: ${pdfMoney(totals.inflow)}   |   Outflow: ${pdfMoney(totals.outflow)}   |   Net Cash Flow: ${pdfMoney(totals.net)}`,
+    14,
+    17
+  );
+
+  autoTable(doc, {
+    startY: 28,
+    head: [['Transaction ID', 'Date', 'Payment Type', 'Flow', 'Party / Details', 'Ref Doc', 'Mode', 'Ref No', 'Amount']],
+    body: transactions.map((t) => [
+      t.transaction_code,
+      formatDate(t.transaction_date, dateFormat),
+      t.payment_type,
+      t.direction,
+      t.party_name,
+      t.related_reference || '-',
+      t.payment_mode,
+      t.reference_number || '-',
+      `${t.direction === 'IN' ? '+' : '-'}${pdfMoney(t.amount)}`,
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 2.2 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: { 8: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.save(`payment_history_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export function exportPaymentHistoryExcel({ transactions, dateFormat = 'DD/MM/YYYY' }) {
+  const rows = transactions.map((t) => ({
+    'Transaction ID': t.transaction_code,
+    Date: formatDate(t.transaction_date, dateFormat),
+    'Payment Type': t.payment_type,
+    Direction: t.direction,
+    'Party / Description': t.party_name,
+    'Related Reference': t.related_reference || '',
+    'Payment Mode': t.payment_mode,
+    'Reference Number': t.reference_number || '',
+    'Amount (INR)': Number(t.amount),
+    Remarks: t.remarks || '',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Payment_History');
+  XLSX.writeFile(workbook, `payment_history_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
 export function exportSalaryHistoryPDF({
   business,
   payments,
