@@ -2,10 +2,18 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import AppShell from './components/AppShell';
 import ProtectedRoute from './components/ProtectedRoute';
+import ResetPasswordModal from './components/ResetPasswordModal';
 import LoginPage from './pages/LoginPage';
 import DashboardStarterPage from './pages/DashboardStarterPage';
 import PhasePlaceholderPage from './pages/PhasePlaceholderPage';
-import ResetPasswordModal from './components/ResetPasswordModal';
+import SettingsPage from './pages/SettingsPage';
+import AddTripPage from './pages/AddTripPage';
+import TripHistoryPage from './pages/TripHistoryPage';
+import DailySalesPage from './pages/DailySalesPage';
+import CustomersPage from './pages/CustomersPage';
+import CustomerKhataPage from './pages/CustomerKhataPage';
+import AddExpensePage from './pages/AddExpensePage';
+import ExpensesPage from './pages/ExpensesPage';
 
 export default function App() {
   return (
@@ -37,11 +45,7 @@ export default function App() {
               path="/sales"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Daily Sales"
-                    phase={2}
-                    description="View daily cash sales, credit sales, CFT sold, and filterable sales records."
-                  />
+                  <DailySalesPage />
                 </ProtectedRoute>
               }
             />
@@ -49,11 +53,7 @@ export default function App() {
               path="/trips/new"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'OPERATOR']}>
-                  <PhasePlaceholderPage
-                    title="Add New Trip"
-                    phase={2}
-                    description="Fast mobile-friendly entry for tractor, tipper, and tripper CFT loads."
-                  />
+                  <AddTripPage />
                 </ProtectedRoute>
               }
             />
@@ -61,11 +61,7 @@ export default function App() {
               path="/trips"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT', 'OPERATOR']}>
-                  <PhasePlaceholderPage
-                    title="Trip History"
-                    phase={2}
-                    description="Searchable trip register by vehicle number, customer, date, and material."
-                  />
+                  <TripHistoryPage />
                 </ProtectedRoute>
               }
             />
@@ -73,11 +69,7 @@ export default function App() {
               path="/expenses"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Daily Expenses"
-                    phase={2}
-                    description="Track Diesel, Repair, Service, Operating, and Miscellaneous expenses with receipts."
-                  />
+                  <ExpensesPage />
                 </ProtectedRoute>
               }
             />
@@ -85,11 +77,7 @@ export default function App() {
               path="/expenses/new"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Add Expense"
-                    phase={2}
-                    description="Record daily expenses, link to machinery/vehicles, and upload private receipts."
-                  />
+                  <AddExpensePage />
                 </ProtectedRoute>
               }
             />
@@ -97,11 +85,7 @@ export default function App() {
               path="/customers"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Customers"
-                    phase={2}
-                    description="Manage customer directory, pending payment list, and opening balances."
-                  />
+                  <CustomersPage />
                 </ProtectedRoute>
               }
             />
@@ -109,11 +93,7 @@ export default function App() {
               path="/customers/:id/khata"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Customer Khata (Ledger)"
-                    phase={2}
-                    description="Running customer ledger with purchases, payments received, and PDF export."
-                  />
+                  <CustomerKhataPage />
                 </ProtectedRoute>
               }
             />
@@ -205,11 +185,7 @@ export default function App() {
               path="/settings"
               element={
                 <ProtectedRoute allowedRoles={['OWNER']}>
-                  <PhasePlaceholderPage
-                    title="Business Settings"
-                    phase={2}
-                    description="Configure business details, material types, vehicle types, default CFT rates, and salary week start."
-                  />
+                  <SettingsPage />
                 </ProtectedRoute>
               }
             />

@@ -85,7 +85,7 @@ export default function AppShell() {
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>
                     </span>
-                    {item.phase > 1 && (
+                    {item.phase > 2 && (
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
                           isActive ? 'bg-black/20 text-white' : 'bg-white/10 text-gray-400'

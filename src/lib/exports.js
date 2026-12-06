@@ -1,0 +1,162 @@
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
+import { formatDate, formatNumber } from './formatters';
+
+function pdfMoney(value) {
+  const num = Number(value ?? 0);
+  return `Rs. ${new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(num) ? num : 0)}`;
+}
+
+export function exportCustomerLedgerPDF({
+  business,
+  customer,
+  ledgerRows,
+  summary,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 210, 26, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(15);
+  doc.text(businessName, 14, 12);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  const subLine = [business?.address, business?.phone].filter(Boolean).join('  |  ') || 'Customer Khata Statement';
+  doc.text(subLine, 14, 19);
+
+  doc.setTextColor(23, 25, 28);
+  doc.setFontSize(12);
+  doc.text(`Customer Khata Ledger: ${customer.name}`, 14, 35);
+  doc.setFontSize(9);
+  doc.setTextColor(90, 95, 102);
+  doc.text(
+    `Mobile: ${customer.mobile || 'N/A'}   |   Address: ${customer.address || 'N/A'}   |   Generated: ${formatDate(new Date().toISOString(), dateFormat)}`,
+    14,
+    41
+  );
+
+  // Summary box
+  doc.setFillColor(243, 244, 246);
+  doc.roundedRect(14, 46, 182, 18, 2, 2, 'F');
+  doc.setTextColor(23, 25, 28);
+  doc.setFontSize(8.5);
+  doc.text(`Opening Balance: ${pdfMoney(summary.openingBalance)}`, 18, 53);
+  doc.text(`Total Purchases: ${pdfMoney(summary.totalPurchases)}`, 72, 53);
+  doc.text(`Total Paid: ${pdfMoney(summary.totalPaid)}`, 132, 53);
+  doc.setFontSize(10);
+  doc.setTextColor(summary.currentOutstanding > 0 ? 220 : 22, summary.currentOutstanding > 0 ? 53 : 131, summary.currentOutstanding > 0 ? 69 : 74);
+  doc.text(`Current Outstanding Balance: ${pdfMoney(summary.currentOutstanding)}`, 18, 60);
+
+  autoTable(doc, {
+    startY: 69,
+    head: [['Date', 'Ref / Code', 'Particulars', 'Purchase (+)', 'Received (-)', 'Balance']],
+    body: ledgerRows.map((r) => [
+      r.dateLabel,
+      r.refCode,
+      r.particulars,
+      r.debit > 0 ? pdfMoney(r.debit) : '-',
+      r.credit > 0 ? pdfMoney(r.credit) : '-',
+      pdfMoney(r.runningBalance),
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: {
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right', fontStyle: 'bold' },
+    },
+    margin: { left: 14, right: 14 },
+  });
+
+  const safeName = (customer.name || 'customer').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+  doc.save(`khata_${safeName}.pdf`);
+}
+
+export function exportExpensesPDF({
+  business,
+  expenses,
+  totalAmount,
+  filterSummary,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 297, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`${businessName} — Expense Report`, 14, 11);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text(`${filterSummary}   |   Total Expenses: ${pdfMoney(totalAmount)}`, 14, 17);
+
+  autoTable(doc, {
+    startY: 28,
+    head: [['Expense ID', 'Date', 'Category', 'Description', 'Mode', 'Machinery / Vehicle', 'Amount', 'Remarks']],
+    body: expenses.map((e) => [
+      e.expense_code,
+      formatDate(e.expense_date, dateFormat),
+      e.category,
+      e.description,
+      e.payment_mode,
+      e.assetLabel || '-',
+      pdfMoney(e.amount),
+      e.remarks || '-',
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.save(`expenses_report_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export function exportExpensesExcel({ expenses, dateFormat = 'DD/MM/YYYY' }) {
+  const rows = expenses.map((e) => ({
+    'Expense ID': e.expense_code,
+    Date: formatDate(e.expense_date, dateFormat),
+    Category: e.category,
+    Description: e.description,
+    'Payment Mode': e.payment_mode,
+    'Machinery / Vehicle': e.assetLabel || '',
+    'Amount (INR)': Number(e.amount),
+    Remarks: e.remarks || '',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Expenses');
+  XLSX.writeFile(workbook, `expenses_report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+export function exportTripsExcel({ trips, dateFormat = 'DD/MM/YYYY' }) {
+  const rows = trips.map((t) => ({
+    'Trip ID': t.trip_code,
+    Date: formatDate(t.trip_date, dateFormat),
+    Customer: t.customerName || '',
+    'Vehicle Number': t.vehicle_number,
+    'Vehicle Type': t.vehicle_type,
+    Material: t.material_name,
+    'Quantity (CFT)': Number(formatNumber(t.quantity_cft).replace(/,/g, '')),
+    'Rate / CFT (INR)': Number(t.rate_per_cft),
+    'Total Amount (INR)': Number(t.total_amount),
+    'Received (INR)': Number(t.amount_received),
+    'Remaining (INR)': Number(t.remaining_balance),
+    'Payment Mode': t.payment_mode,
+    Remarks: t.remarks || '',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Trips_Sales');
+  XLSX.writeFile(workbook, `trips_sales_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
