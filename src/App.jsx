@@ -14,6 +14,9 @@ import CustomersPage from './pages/CustomersPage';
 import CustomerKhataPage from './pages/CustomerKhataPage';
 import AddExpensePage from './pages/AddExpensePage';
 import ExpensesPage from './pages/ExpensesPage';
+import EmployeesPage from './pages/EmployeesPage';
+import WeeklySalaryPage from './pages/WeeklySalaryPage';
+import SalaryHistoryPage from './pages/SalaryHistoryPage';
 
 export default function App() {
   return (
@@ -101,11 +104,7 @@ export default function App() {
               path="/employees"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Employees"
-                    phase={3}
-                    description="Manage staff directory, weekly/daily wage rates, and joining dates."
-                  />
+                  <EmployeesPage />
                 </ProtectedRoute>
               }
             />
@@ -113,11 +112,7 @@ export default function App() {
               path="/salaries/weekly"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Weekly Salary"
-                    phase={3}
-                    description="Calculate weekly payable salaries with automatic unpaid carry-forward."
-                  />
+                  <WeeklySalaryPage />
                 </ProtectedRoute>
               }
             />
@@ -125,11 +120,7 @@ export default function App() {
               path="/salaries/history"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Salary History"
-                    phase={3}
-                    description="Individual salary statements, partial payment logs, and weekly summaries."
-                  />
+                  <SalaryHistoryPage />
                 </ProtectedRoute>
               }
             />

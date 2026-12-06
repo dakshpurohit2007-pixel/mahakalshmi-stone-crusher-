@@ -160,3 +160,187 @@ export function exportTripsExcel({ trips, dateFormat = 'DD/MM/YYYY' }) {
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Trips_Sales');
   XLSX.writeFile(workbook, `trips_sales_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
+
+export function exportWeeklySalaryPDF({
+  business,
+  weekStart,
+  weekEnd,
+  records,
+  totals,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 297, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`${businessName} — Weekly Salary Sheet`, 14, 11);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text(
+    `Week: ${formatDate(weekStart, dateFormat)} to ${formatDate(weekEnd, dateFormat)}   |   Total Payable: ${pdfMoney(totals.payable)}   |   Paid: ${pdfMoney(totals.paid)}   |   Pending: ${pdfMoney(totals.pending)}`,
+    14,
+    17
+  );
+
+  autoTable(doc, {
+    startY: 28,
+    head: [[
+      'Employee',
+      'Designation',
+      'Earned',
+      'Prev Pending',
+      'Overtime',
+      'Advance',
+      'Total Payable',
+      'Paid',
+      'Remaining',
+      'Status',
+    ]],
+    body: records.map((r) => [
+      r.employees?.name || 'Employee',
+      r.employees?.designation || '',
+      pdfMoney(r.salary_earned),
+      pdfMoney(r.previous_pending),
+      pdfMoney(r.overtime_amount),
+      pdfMoney(r.advance_deduction),
+      pdfMoney(r.total_payable),
+      pdfMoney(r.amount_paid),
+      pdfMoney(r.remaining_balance),
+      r.payment_status,
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: {
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+      7: { halign: 'right' },
+      8: { halign: 'right', fontStyle: 'bold' },
+    },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.save(`weekly_salary_${weekStart}_to_${weekEnd}.pdf`);
+}
+
+export function exportEmployeeSalaryStatementPDF({
+  business,
+  employee,
+  records,
+  payments,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 210, 25, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`${businessName} — Salary Statement`, 14, 11);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text([business?.address, business?.phone].filter(Boolean).join('  |  ') || 'Employee Payroll Ledger', 14, 18);
+
+  doc.setTextColor(23, 25, 28);
+  doc.setFontSize(11);
+  doc.text(`Employee: ${employee.name} (${employee.designation})`, 14, 34);
+  doc.setFontSize(9);
+  doc.setTextColor(90, 95, 102);
+  doc.text(
+    `Type: ${employee.salary_type}   |   Base Rate: ${pdfMoney(employee.base_rate)}   |   Mobile: ${employee.mobile || 'N/A'}`,
+    14,
+    40
+  );
+
+  autoTable(doc, {
+    startY: 46,
+    head: [['Week Period', 'Earned', 'Prev Pending', 'OT / Adv', 'Payable', 'Paid', 'Remaining', 'Status']],
+    body: records.map((r) => [
+      `${formatDate(r.week_start, dateFormat)} - ${formatDate(r.week_end, dateFormat)}`,
+      pdfMoney(r.salary_earned),
+      pdfMoney(r.previous_pending),
+      `+${Number(r.overtime_amount)} / -${Number(r.advance_deduction)}`,
+      pdfMoney(r.total_payable),
+      pdfMoney(r.amount_paid),
+      pdfMoney(r.remaining_balance),
+      r.payment_status,
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 2 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    margin: { left: 14, right: 14 },
+  });
+
+  const nextY = (doc.lastAutoTable?.finalY || 90) + 10;
+  doc.setFontSize(10);
+  doc.setTextColor(23, 25, 28);
+  doc.text('Salary Payment Installments', 14, nextY);
+
+  autoTable(doc, {
+    startY: nextY + 4,
+    head: [['Payment ID', 'Date', 'Mode', 'Ref No', 'Amount', 'Remarks']],
+    body:
+      payments.length > 0
+        ? payments.map((p) => [
+            p.payment_code,
+            formatDate(p.payment_date, dateFormat),
+            p.payment_mode,
+            p.reference_number || '-',
+            pdfMoney(p.amount),
+            p.remarks || '-',
+          ])
+        : [['-', '-', '-', '-', 'No payments recorded', '-']],
+    styles: { fontSize: 8, cellPadding: 2 },
+    headStyles: { fillColor: [22, 131, 74], textColor: [255, 255, 255] },
+    margin: { left: 14, right: 14 },
+  });
+
+  const safeName = (employee.name || 'employee').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+  doc.save(`salary_statement_${safeName}.pdf`);
+}
+
+export function exportSalaryHistoryPDF({
+  business,
+  payments,
+  totalPaid,
+  filterSummary,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 297, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`${businessName} — Salary Payment History`, 14, 11);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text(`${filterSummary}   |   Total Salary Paid: ${pdfMoney(totalPaid)}`, 14, 17);
+
+  autoTable(doc, {
+    startY: 28,
+    head: [['Payment ID', 'Date', 'Employee', 'Week Period', 'Mode', 'Ref No', 'Amount', 'Remarks']],
+    body: payments.map((p) => [
+      p.payment_code,
+      formatDate(p.payment_date, dateFormat),
+      p.employeeName || '',
+      p.weekLabel || '-',
+      p.payment_mode,
+      p.reference_number || '-',
+      pdfMoney(p.amount),
+      p.remarks || '-',
+    ]),
+    styles: { fontSize: 8, cellPadding: 2.5 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.save(`salary_history_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
