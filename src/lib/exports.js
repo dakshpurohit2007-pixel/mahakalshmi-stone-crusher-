@@ -370,6 +370,108 @@ export function exportPaymentHistoryExcel({ transactions, dateFormat = 'DD/MM/YY
   XLSX.writeFile(workbook, `payment_history_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
+export function exportFinancialReportPDF({
+  business,
+  reportTitle,
+  periodLabel,
+  summary,
+  expenseBreakdown,
+  dateFormat = 'DD/MM/YYYY',
+}) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const businessName = business?.name || 'Mahalakshmi Stone Crusher';
+
+  doc.setFillColor(23, 25, 28);
+  doc.rect(0, 0, 210, 26, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(15);
+  doc.text(businessName, 14, 12);
+  doc.setFontSize(9);
+  doc.setTextColor(220, 220, 220);
+  doc.text(`${reportTitle}  |  Period: ${periodLabel}`, 14, 19);
+
+  doc.setTextColor(23, 25, 28);
+  doc.setFontSize(11);
+  doc.text('Financial Summary (No Double-Counting)', 14, 35);
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 95, 102);
+  doc.text(`Generated: ${formatDate(new Date().toISOString(), dateFormat)}`, 14, 40);
+
+  autoTable(doc, {
+    startY: 45,
+    head: [['Metric', 'Value']],
+    body: [
+      ['Total Trips', String(summary.tripCount)],
+      ['Total Quantity Sold (CFT)', `${formatNumber(summary.totalCft)} CFT`],
+      ['Sales Revenue (Accrued from Trips)', pdfMoney(summary.salesRevenue)],
+      ['  - On-Trip Cash/UPI/Bank Received', pdfMoney(summary.onTripCash)],
+      ['  - Credit Sales Added to Khata', pdfMoney(summary.creditSales)],
+      ['Later Customer Khata Collections (Cash Flow Only)', pdfMoney(summary.khataCollections)],
+      ['Total Customer Payments Received (Cash Inflow)', pdfMoney(summary.totalCashReceived)],
+      ['Current Total Customer Outstanding (All-Time)', pdfMoney(summary.customerOutstanding)],
+      ['Total Business Expenses', pdfMoney(summary.totalExpenses)],
+      ['Salary Expense (Earned in Period)', pdfMoney(summary.salaryExpense)],
+      ['Salary Cash Paid (Payouts in Period)', pdfMoney(summary.salaryPaid)],
+      ['Operating Result (Sales - Expenses - Salary Expense)', pdfMoney(summary.operatingResult)],
+      ['Net Cash Flow (Inflow - Expenses - Salary Paid)', pdfMoney(summary.netCashFlow)],
+    ],
+    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
+    columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  const nextY = (doc.lastAutoTable?.finalY || 140) + 10;
+  doc.setFontSize(11);
+  doc.setTextColor(23, 25, 28);
+  doc.text('Expense Breakdown by Category', 14, nextY);
+
+  autoTable(doc, {
+    startY: nextY + 4,
+    head: [['Category', 'Count', 'Total Amount']],
+    body: expenseBreakdown.map((row) => [
+      row.category,
+      String(row.count),
+      pdfMoney(row.amount),
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    headStyles: { fillColor: [229, 138, 36], textColor: [255, 255, 255] },
+    columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.save(`financial_report_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export function exportFinancialReportExcel({ reportTitle, periodLabel, summary, expenseBreakdown }) {
+  const summaryRows = [
+    { Report: reportTitle, Period: periodLabel, Metric: 'Total Trips', Value: summary.tripCount },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Total CFT Sold', Value: summary.totalCft },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Sales Revenue (INR)', Value: summary.salesRevenue },
+    { Report: reportTitle, Period: periodLabel, Metric: 'On-Trip Cash Received (INR)', Value: summary.onTripCash },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Credit Sales (INR)', Value: summary.creditSales },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Later Khata Collections (INR)', Value: summary.khataCollections },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Total Customer Cash Inflow (INR)', Value: summary.totalCashReceived },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Total Customer Outstanding (INR)', Value: summary.customerOutstanding },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Business Expenses (INR)', Value: summary.totalExpenses },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Salary Expense (INR)', Value: summary.salaryExpense },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Salary Paid (INR)', Value: summary.salaryPaid },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Operating Result (INR)', Value: summary.operatingResult },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Net Cash Flow (INR)', Value: summary.netCashFlow },
+  ];
+
+  const catRows = expenseBreakdown.map((r) => ({
+    Category: r.category,
+    Transactions: r.count,
+    'Total Amount (INR)': r.amount,
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Summary');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(catRows), 'Expense_Categories');
+  XLSX.writeFile(wb, `financial_report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
 export function exportSalaryHistoryPDF({
   business,
   payments,

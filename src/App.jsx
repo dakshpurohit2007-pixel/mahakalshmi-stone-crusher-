@@ -4,8 +4,7 @@ import AppShell from './components/AppShell';
 import ProtectedRoute from './components/ProtectedRoute';
 import ResetPasswordModal from './components/ResetPasswordModal';
 import LoginPage from './pages/LoginPage';
-import DashboardStarterPage from './pages/DashboardStarterPage';
-import PhasePlaceholderPage from './pages/PhasePlaceholderPage';
+import DashboardPage from './pages/DashboardPage';
 import SettingsPage from './pages/SettingsPage';
 import AddTripPage from './pages/AddTripPage';
 import TripHistoryPage from './pages/TripHistoryPage';
@@ -19,6 +18,8 @@ import WeeklySalaryPage from './pages/WeeklySalaryPage';
 import SalaryHistoryPage from './pages/SalaryHistoryPage';
 import MachineryPage from './pages/MachineryPage';
 import PaymentHistoryPage from './pages/PaymentHistoryPage';
+import ReportsPage from './pages/ReportsPage';
+import UsersPage from './pages/UsersPage';
 
 export default function App() {
   return (
@@ -42,7 +43,7 @@ export default function App() {
                   allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}
                   redirectOperatorFromHome
                 >
-                  <DashboardStarterPage />
+                  <DashboardPage />
                 </ProtectedRoute>
               }
             />
@@ -146,11 +147,7 @@ export default function App() {
               path="/reports"
               element={
                 <ProtectedRoute allowedRoles={['OWNER', 'MANAGER', 'ACCOUNTANT']}>
-                  <PhasePlaceholderPage
-                    title="Financial Reports"
-                    phase={5}
-                    description="Daily, Weekly, Monthly, and Custom Date Range financial statements with Print/PDF/Excel."
-                  />
+                  <ReportsPage />
                 </ProtectedRoute>
               }
             />
@@ -158,11 +155,7 @@ export default function App() {
               path="/users"
               element={
                 <ProtectedRoute allowedRoles={['OWNER']}>
-                  <PhasePlaceholderPage
-                    title="User Management"
-                    phase={5}
-                    description="Assign Manager, Accountant, and Operator roles and inspect Owner audit logs."
-                  />
+                  <UsersPage />
                 </ProtectedRoute>
               }
             />
