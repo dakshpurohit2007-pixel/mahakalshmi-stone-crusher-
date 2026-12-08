@@ -32,13 +32,23 @@ import { supabase } from '../lib/supabase';
 import { formatCFT, formatDate, formatINR, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
 import {
+  computeCashBalancesUpTo,
   computeCustomerOutstanding,
   computePeriodMetrics,
   getPresetRange,
   shiftISO,
 } from '../lib/analytics';
+import { EXPENSE_GROUPS, normalizeExpenseRecord } from '../lib/expenseCategories';
 
-const PIE_COLORS = ['#E58A24', '#17191C', '#16834A', '#3B82F6', '#DC3545'];
+const PIE_COLORS = [
+  '#E58A24',
+  '#3B82F6',
+  '#17191C',
+  '#F97316',
+  '#64748B',
+  '#9333EA',
+  '#EC4899',
+];
 
 export default function DashboardPage() {
   const { business, businessId, role, settings } = useAuth();
@@ -191,6 +201,18 @@ export default function DashboardPage() {
     [data.customers, data.sales, data.customerPayments]
   );
 
+  const closingCash = useMemo(
+    () =>
+      computeCashBalancesUpTo({
+        endDate: activeRange.end,
+        trips: data.trips,
+        customerPayments: data.customerPayments,
+        expenses: data.expenses,
+        salaryPayments: data.salaryPayments,
+      }),
+    [activeRange.end, data]
+  );
+
   // Latest pending salaries summary per employee (from latest salary_records week)
   const pendingSalariesList = useMemo(() => {
     if (!canViewSalaries) return [];
@@ -213,7 +235,7 @@ export default function DashboardPage() {
     [pendingSalariesList]
   );
 
-  // Chart Data: Daily Sales & Expense Trend over active range (or last 14 days if single-day preset)
+  // Chart Data: Daily Sales & Operating Expense Trend over active range
   const chartSeries = useMemo(() => {
     const end = activeRange.end || todayISO();
     const start =
@@ -240,6 +262,8 @@ export default function DashboardPage() {
       if (slot) slot.salesPaise += toPaise(s.total_amount);
     });
     data.expenses.forEach((e) => {
+      const norm = normalizeExpenseRecord(e);
+      if (norm.expenseGroup !== EXPENSE_GROUPS.BUSINESS_OPERATING) return;
       const slot = dayMap.get(e.expense_date);
       if (slot) slot.expensePaise += toPaise(e.amount);
     });
@@ -266,7 +290,7 @@ export default function DashboardPage() {
               {business?.name || 'Mahalakshmi Stone Crusher'} — Live Dashboard
             </h1>
             <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-              Real-time sales, Khata dues, expenses, payroll &amp; operating profit ({activeRange.label}:{' '}
+              Real-time sales, Khata dues, fuel/operating costs, drawings &amp; crusher profit ({activeRange.label}:{' '}
               {formatDate(activeRange.start, dateFormat)} – {formatDate(activeRange.end, dateFormat)})
             </p>
           </div>
@@ -351,22 +375,24 @@ export default function DashboardPage() {
 
         <div className="bg-white rounded-xl border border-gray-200 p-4">
           <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>{activeRange.label} Expenses</span>
+            <span>{activeRange.label} Operating Expenses</span>
             <Wallet className="w-4 h-4 text-[#DC3545]" />
           </div>
           <p className="text-xl sm:text-2xl font-extrabold text-[#DC3545] mt-1 tabular-nums">
-            {loading ? '—' : formatINR(activeMetrics.totalExpenses)}
+            {loading ? '—' : formatINR(activeMetrics.operatingExpenses)}
           </p>
           <p className="text-[11px] text-gray-500 mt-1">
-            {canViewSalaries
+            {activeMetrics.nonOperatingDrawings > 0
+              ? `Drawings/Personal: ${formatINR(activeMetrics.nonOperatingDrawings)}`
+              : canViewSalaries
               ? `Salaries Paid: ${formatINR(activeMetrics.salaryPaid)}`
-              : 'Operating expenses'}
+              : 'Excludes partner drawings'}
           </p>
         </div>
 
         <div className="bg-white rounded-xl border border-gray-200 p-4">
           <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>{activeRange.label} Operating Result</span>
+            <span>{activeRange.label} Net Crusher Profit</span>
             <IndianRupee className="w-4 h-4 text-[#16834A]" />
           </div>
           <p
@@ -377,7 +403,48 @@ export default function DashboardPage() {
             {loading ? '—' : formatINR(activeMetrics.operatingResult)}
           </p>
           <p className="text-[11px] text-gray-500 mt-1">
-            Market Outstanding: <strong className="text-[#DC3545]">{formatINR(outstandingInfo.totalOutstanding)}</strong>
+            Cash Remaining: <strong>{formatINR(closingCash.totalCashRemaining)}</strong> · Dues:{' '}
+            <strong className="text-[#DC3545]">{formatINR(outstandingInfo.totalOutstanding)}</strong>
+          </p>
+        </div>
+      </div>
+
+      {/* Quick Fuel & Expense Category Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-3">
+          <p className="text-[11px] font-medium text-amber-800">Diesel ({activeRange.label})</p>
+          <p className="text-base font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(activeMetrics.dieselTotal)}
+          </p>
+        </div>
+        <div className="bg-yellow-50/70 rounded-xl border border-yellow-200 p-3">
+          <p className="text-[11px] font-medium text-yellow-800">Petrol ({activeRange.label})</p>
+          <p className="text-base font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(activeMetrics.petrolTotal)}
+          </p>
+        </div>
+        <div className="bg-blue-50/70 rounded-xl border border-blue-200 p-3">
+          <p className="text-[11px] font-medium text-blue-800">Repair &amp; Maint.</p>
+          <p className="text-base font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(activeMetrics.repairMaintenanceTotal)}
+          </p>
+        </div>
+        <div className="bg-orange-50/70 rounded-xl border border-orange-200 p-3">
+          <p className="text-[11px] font-medium text-orange-800">Political</p>
+          <p className="text-base font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(activeMetrics.politicalTotal)}
+          </p>
+        </div>
+        <div className="bg-purple-50/70 rounded-xl border border-purple-200 p-3">
+          <p className="text-[11px] font-medium text-purple-800">Partner Withdrawals</p>
+          <p className="text-base font-bold text-purple-900 tabular-nums mt-0.5">
+            {formatINR(activeMetrics.partnerWithdrawals)}
+          </p>
+        </div>
+        <div className="bg-pink-50/70 rounded-xl border border-pink-200 p-3">
+          <p className="text-[11px] font-medium text-pink-800">Personal Expenses</p>
+          <p className="text-base font-bold text-pink-900 tabular-nums mt-0.5">
+            {formatINR(activeMetrics.personalExpenses)}
           </p>
         </div>
       </div>
@@ -391,12 +458,12 @@ export default function DashboardPage() {
             <span className="text-xs text-gray-400">{formatDate(todayRange.start, dateFormat)}</span>
           </div>
           <div className="flex justify-between"><span className="text-gray-600">Today&apos;s Sales:</span><strong className="tabular-nums">{formatINR(todaySummary.salesRevenue)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Today&apos;s Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(todaySummary.totalExpenses)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Operating Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(todaySummary.operatingExpenses)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Partner / Personal Drawings:</span><strong className="tabular-nums text-purple-700">{formatINR(todaySummary.nonOperatingDrawings)}</strong></div>
           <div className="flex justify-between"><span className="text-gray-600">Cash Received (All):</span><strong className="tabular-nums text-[#16834A]">{formatINR(todaySummary.totalCashReceived)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Credit Sales:</span><strong className="tabular-nums">{formatINR(todaySummary.creditSales)}</strong></div>
           <div className="flex justify-between"><span className="text-gray-600">Trips / CFT Sold:</span><strong className="tabular-nums">{todaySummary.tripCount} / {formatCFT(todaySummary.totalCft)}</strong></div>
           <div className="flex justify-between pt-2 border-t border-gray-100">
-            <span className="font-semibold text-gray-700">Operating Result:</span>
+            <span className="font-semibold text-gray-700">Net Crusher Profit:</span>
             <strong className={todaySummary.operatingResult >= 0 ? 'text-[#16834A]' : 'text-[#DC3545]'}>
               {formatINR(todaySummary.operatingResult)}
             </strong>
@@ -410,8 +477,8 @@ export default function DashboardPage() {
             <span className="text-xs text-gray-400">{formatDate(weekRange.start, dateFormat)} – Today</span>
           </div>
           <div className="flex justify-between"><span className="text-gray-600">Weekly Sales:</span><strong className="tabular-nums">{formatINR(weekSummary.salesRevenue)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Weekly Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(weekSummary.totalExpenses)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Weekly CFT Sold:</span><strong className="tabular-nums">{formatCFT(weekSummary.totalCft)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Operating Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(weekSummary.operatingExpenses)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Partner / Personal Drawings:</span><strong className="tabular-nums text-purple-700">{formatINR(weekSummary.nonOperatingDrawings)}</strong></div>
           <div className="flex justify-between"><span className="text-gray-600">Salary Payable (Sheet):</span><strong className="tabular-nums">{canViewSalaries ? formatINR(weekSummary.salaryTotalPayable) : 'Restricted'}</strong></div>
           <div className="flex justify-between"><span className="text-gray-600">Salary Paid:</span><strong className="tabular-nums text-[#16834A]">{canViewSalaries ? formatINR(weekSummary.salaryPaid) : 'Restricted'}</strong></div>
           <div className="flex justify-between pt-2 border-t border-gray-100">
@@ -429,12 +496,12 @@ export default function DashboardPage() {
             <span className="text-xs text-gray-400">{formatDate(monthRange.start, dateFormat)} – Today</span>
           </div>
           <div className="flex justify-between"><span className="text-gray-600">Monthly Revenue:</span><strong className="tabular-nums">{formatINR(monthSummary.salesRevenue)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Monthly Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(monthSummary.totalExpenses)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Operating Expenses:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(monthSummary.operatingExpenses)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Partner / Personal Drawings:</span><strong className="tabular-nums text-purple-700">{formatINR(monthSummary.nonOperatingDrawings)}</strong></div>
           <div className="flex justify-between"><span className="text-gray-600">Monthly Salaries (Earned):</span><strong className="tabular-nums">{canViewSalaries ? formatINR(monthSummary.salaryExpense) : 'Restricted'}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Customer Outstanding:</span><strong className="tabular-nums text-[#DC3545]">{formatINR(outstandingInfo.totalOutstanding)}</strong></div>
-          <div className="flex justify-between"><span className="text-gray-600">Monthly CFT Sold:</span><strong className="tabular-nums">{formatCFT(monthSummary.totalCft)}</strong></div>
+          <div className="flex justify-between"><span className="text-gray-600">Net Cash Flow (Month):</span><strong className={`tabular-nums ${monthSummary.netCashFlow >= 0 ? 'text-[#16834A]' : 'text-[#DC3545]'}`}>{formatINR(monthSummary.netCashFlow)}</strong></div>
           <div className="flex justify-between pt-2 border-t border-gray-100">
-            <span className="font-semibold text-gray-700">Monthly Operating Result:</span>
+            <span className="font-semibold text-gray-700">Monthly Crusher Profit:</span>
             <strong className={monthSummary.operatingResult >= 0 ? 'text-[#16834A]' : 'text-[#DC3545]'}>
               {formatINR(monthSummary.operatingResult)}
             </strong>
@@ -460,9 +527,9 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Revenue vs Expense Comparison */}
+        {/* Revenue vs Operating Expense Comparison */}
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
-          <h3 className="text-sm font-bold text-[#17191C] mb-3">Revenue vs. Expenses</h3>
+          <h3 className="text-sm font-bold text-[#17191C] mb-3">Revenue vs. Operating Expenses</h3>
           <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartSeries}>
@@ -472,7 +539,7 @@ export default function DashboardPage() {
                 <Tooltip formatter={(val) => formatINR(val)} />
                 <Legend wrapperStyle={{ fontSize: '12px' }} />
                 <Bar dataKey="sales" name="Sales" fill="#16834A" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="expenses" name="Expenses" fill="#DC3545" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="expenses" name="Operating Exp." fill="#DC3545" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -481,7 +548,7 @@ export default function DashboardPage() {
         {/* Expense Breakdown */}
         <div className="bg-white rounded-2xl border border-gray-200 p-5">
           <h3 className="text-sm font-bold text-[#17191C] mb-3">
-            Expense Breakdown ({activeRange.label})
+            Outflow Breakdown ({activeRange.label})
           </h3>
           {expensePieData.length === 0 ? (
             <div className="h-60 flex items-center justify-center text-xs text-gray-400">

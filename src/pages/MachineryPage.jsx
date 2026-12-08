@@ -3,6 +3,8 @@ import {
   Edit3,
   Eye,
   Fuel,
+  LayoutGrid,
+  List,
   Plus,
   Search,
   Truck,
@@ -15,24 +17,39 @@ import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, formatNumber, newIdempotencyKey, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
 import { canAccessRoute } from '../lib/roles';
-import { EXPENSE_CATEGORIES } from './AddExpensePage';
+import {
+  EXPENSE_CATEGORIES_CONFIG,
+  MACHINERY_ASSET_TYPES,
+  classifyAssetExpense,
+  getCategoryConfig,
+  getSubcategoriesForCategory,
+  normalizeExpenseRecord,
+} from '../lib/expenseCategories';
 
-const MACHINERY_TYPES = [
-  'Crusher machine',
-  'JCB',
-  'Loader',
-  'Generator',
-  'Tractor',
-  'Tipper',
-  'Tripper',
-  'Other machinery',
-];
+const ASSET_EXPENSE_CATEGORIES = EXPENSE_CATEGORIES_CONFIG.filter((c) =>
+  ['Diesel / Petrol', 'Repair & Maintenance', 'Operating Cost', 'Miscellaneous'].includes(c.value)
+);
 
 const STATUS_OPTIONS = [
   { value: 'Active', label: 'Active' },
   { value: 'Under Maintenance', label: 'Maintenance' },
   { value: 'Inactive', label: 'Inactive' },
 ];
+
+function emptyAssetStats() {
+  return { diesel: 0, petrol: 0, repair: 0, service: 0, other: 0, total: 0, count: 0 };
+}
+
+function accumulateAssetStat(map, id, expense) {
+  if (!id) return;
+  const cur = map.get(id) || emptyAssetStats();
+  const amt = toPaise(expense.amount);
+  const bucket = classifyAssetExpense(expense);
+  cur[bucket] += amt;
+  cur.total += amt;
+  cur.count += 1;
+  map.set(id, cur);
+}
 
 export default function MachineryPage() {
   const { businessId, role, settings } = useAuth();
@@ -48,6 +65,7 @@ export default function MachineryPage() {
   }, [settings]);
 
   const [activeTab, setActiveTab] = useState('machinery'); // 'machinery' | 'vehicles'
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [machinery, setMachinery] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [expenses, setExpenses] = useState([]);
@@ -91,7 +109,8 @@ export default function MachineryPage() {
   const [logExpOpen, setLogExpOpen] = useState(false);
   const [expForm, setExpForm] = useState({
     expense_date: todayISO(),
-    category: 'Diesel',
+    category: 'Diesel / Petrol',
+    subcategory: 'Diesel',
     description: '',
     amount: '',
     payment_mode: 'Cash',
@@ -132,7 +151,16 @@ export default function MachineryPage() {
 
       setMachinery(mRes.data || []);
       setVehicles(vRes.data || []);
-      setExpenses(eRes.data || []);
+      setExpenses(
+        (eRes.data || []).map((e) => {
+          const norm = normalizeExpenseRecord(e);
+          return {
+            ...e,
+            normCategory: norm.category,
+            normSubcategory: norm.subcategory,
+          };
+        })
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -146,35 +174,13 @@ export default function MachineryPage() {
 
   const costStatsByMachinery = useMemo(() => {
     const map = new Map();
-    expenses.forEach((e) => {
-      if (!e.machinery_id) return;
-      const cur = map.get(e.machinery_id) || { diesel: 0, repair: 0, service: 0, other: 0, total: 0, count: 0 };
-      const amt = toPaise(e.amount);
-      if (e.category === 'Diesel') cur.diesel += amt;
-      else if (e.category === 'Repair') cur.repair += amt;
-      else if (e.category === 'Service and maintenance') cur.service += amt;
-      else cur.other += amt;
-      cur.total += amt;
-      cur.count += 1;
-      map.set(e.machinery_id, cur);
-    });
+    expenses.forEach((e) => accumulateAssetStat(map, e.machinery_id, e));
     return map;
   }, [expenses]);
 
   const costStatsByVehicle = useMemo(() => {
     const map = new Map();
-    expenses.forEach((e) => {
-      if (!e.vehicle_id) return;
-      const cur = map.get(e.vehicle_id) || { diesel: 0, repair: 0, service: 0, other: 0, total: 0, count: 0 };
-      const amt = toPaise(e.amount);
-      if (e.category === 'Diesel') cur.diesel += amt;
-      else if (e.category === 'Repair') cur.repair += amt;
-      else if (e.category === 'Service and maintenance') cur.service += amt;
-      else cur.other += amt;
-      cur.total += amt;
-      cur.count += 1;
-      map.set(e.vehicle_id, cur);
-    });
+    expenses.forEach((e) => accumulateAssetStat(map, e.vehicle_id, e));
     return map;
   }, [expenses]);
 
@@ -201,12 +207,26 @@ export default function MachineryPage() {
     });
   }, [vehicles, search]);
 
-  const totalMachineryCostAll = useMemo(() => {
+  const fleetFuelSummary = useMemo(() => {
+    let diesel = 0;
+    let petrol = 0;
+    let repairService = 0;
     let total = 0;
     expenses.forEach((e) => {
-      if (e.machinery_id || e.vehicle_id) total += toPaise(e.amount);
+      if (!e.machinery_id && !e.vehicle_id) return;
+      const amt = toPaise(e.amount);
+      const bucket = classifyAssetExpense(e);
+      if (bucket === 'diesel') diesel += amt;
+      else if (bucket === 'petrol') petrol += amt;
+      else if (bucket === 'repair' || bucket === 'service') repairService += amt;
+      total += amt;
     });
-    return fromPaise(total);
+    return {
+      diesel: fromPaise(diesel),
+      petrol: fromPaise(petrol),
+      repairService: fromPaise(repairService),
+      total: fromPaise(total),
+    };
   }, [expenses]);
 
   const openAddMach = () => {
@@ -376,11 +396,12 @@ export default function MachineryPage() {
   }, [selectedAsset, expenses]);
 
   const selectedAssetStats = useMemo(() => {
-    if (!selectedAsset) return { diesel: 0, repair: 0, service: 0, other: 0, total: 0 };
+    if (!selectedAsset) return emptyAssetStats();
     const map = selectedAsset.kind === 'machinery' ? costStatsByMachinery : costStatsByVehicle;
-    const raw = map.get(selectedAsset.data.id) || { diesel: 0, repair: 0, service: 0, other: 0, total: 0 };
+    const raw = map.get(selectedAsset.data.id) || emptyAssetStats();
     return {
       diesel: fromPaise(raw.diesel),
+      petrol: fromPaise(raw.petrol),
       repair: fromPaise(raw.repair),
       service: fromPaise(raw.service),
       other: fromPaise(raw.other),
@@ -395,6 +416,7 @@ export default function MachineryPage() {
     setError('');
     setExpModalError('');
     try {
+      const cfg = getCategoryConfig(expForm.category);
       const { error: rpcErr } = await supabase.rpc('record_expense', {
         p_business_id: businessId,
         p_expense_date: expForm.expense_date,
@@ -407,6 +429,9 @@ export default function MachineryPage() {
         p_receipt_path: null,
         p_remarks: expForm.remarks.trim() || null,
         p_idempotency_key: idempotencyKey,
+        p_subcategory: expForm.subcategory || null,
+        p_partner_name: null,
+        p_expense_group: cfg.expenseGroup,
       });
       if (rpcErr) throw rpcErr;
 
@@ -415,7 +440,8 @@ export default function MachineryPage() {
       setIdempotencyKey(newIdempotencyKey());
       setExpForm({
         expense_date: todayISO(),
-        category: 'Diesel',
+        category: 'Diesel / Petrol',
+        subcategory: 'Diesel',
         description: '',
         amount: '',
         payment_mode: 'Cash',
@@ -452,7 +478,7 @@ export default function MachineryPage() {
             Machinery &amp; Vehicle Management
           </h1>
           <p className="text-sm text-gray-600">
-            Track crushers, JCBs, loaders, generators, and vehicles with linked diesel, repair &amp; maintenance costs.
+            Track each crusher, JCB, loader, tractor, and vehicle&apos;s Diesel, Petrol, Repair/Service, and Running Cost separately.
           </p>
         </div>
 
@@ -483,33 +509,56 @@ export default function MachineryPage() {
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white rounded-xl border border-gray-200 p-4">
           <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>Machinery &amp; Fleet Assets</span>
+            <span>Assets &amp; Vehicles</span>
             <Wrench className="w-4 h-4 text-[#E58A24]" />
           </div>
-          <p className="text-2xl font-bold text-[#17191C] mt-1 tabular-nums">{machinery.length}</p>
+          <p className="text-xl font-bold text-[#17191C] mt-1 tabular-nums">
+            {machinery.length} <span className="text-xs font-normal text-gray-500">Mach</span> ·{' '}
+            {vehicles.length} <span className="text-xs font-normal text-gray-500">Veh</span>
+          </p>
         </div>
-        <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>Registered Vehicles</span>
-            <Truck className="w-4 h-4 text-[#E58A24]" />
+        <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-4">
+          <div className="flex items-center justify-between text-xs text-amber-800 font-medium">
+            <span>Total Diesel</span>
+            <Fuel className="w-4 h-4 text-amber-700" />
           </div>
-          <p className="text-2xl font-bold text-[#17191C] mt-1 tabular-nums">{vehicles.length}</p>
+          <p className="text-xl font-bold text-[#17191C] mt-1 tabular-nums">
+            {formatINR(fleetFuelSummary.diesel)}
+          </p>
         </div>
-        <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>Total Linked Operating Cost</span>
+        <div className="bg-yellow-50/70 rounded-xl border border-yellow-200 p-4">
+          <div className="flex items-center justify-between text-xs text-yellow-800 font-medium">
+            <span>Total Petrol</span>
+            <Fuel className="w-4 h-4 text-yellow-700" />
+          </div>
+          <p className="text-xl font-bold text-[#17191C] mt-1 tabular-nums">
+            {formatINR(fleetFuelSummary.petrol)}
+          </p>
+        </div>
+        <div className="bg-blue-50/70 rounded-xl border border-blue-200 p-4">
+          <div className="flex items-center justify-between text-xs text-blue-800 font-medium">
+            <span>Repair &amp; Service</span>
+            <Wrench className="w-4 h-4 text-blue-700" />
+          </div>
+          <p className="text-xl font-bold text-[#17191C] mt-1 tabular-nums">
+            {formatINR(fleetFuelSummary.repairService)}
+          </p>
+        </div>
+        <div className="bg-red-50/70 rounded-xl border border-red-200 p-4 col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between text-xs text-red-700 font-medium">
+            <span>Total Running Cost</span>
             <Fuel className="w-4 h-4 text-[#DC3545]" />
           </div>
-          <p className="text-2xl font-bold text-[#DC3545] mt-1 tabular-nums">
-            {formatINR(totalMachineryCostAll)}
+          <p className="text-xl font-extrabold text-[#DC3545] mt-1 tabular-nums">
+            {formatINR(fleetFuelSummary.total)}
           </p>
         </div>
       </div>
 
-      {/* Tabs + Search */}
+      {/* Tabs + View Mode + Search */}
       <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
           <div className="flex gap-2">
@@ -536,6 +585,27 @@ export default function MachineryPage() {
               Vehicles Register ({vehicles.length})
             </button>
           </div>
+
+          <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                viewMode === 'cards' ? 'bg-white shadow-xs text-[#17191C]' : 'text-gray-500'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" /> Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                viewMode === 'table' ? 'bg-white shadow-xs text-[#17191C]' : 'text-gray-500'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" /> Table
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -556,7 +626,7 @@ export default function MachineryPage() {
               className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm"
             >
               <option value="">All Asset Types</option>
-              {MACHINERY_TYPES.map((t) => (
+              {MACHINERY_ASSET_TYPES.map((t) => (
                 <option key={t} value={t}>
                   {t}
                 </option>
@@ -566,110 +636,285 @@ export default function MachineryPage() {
         </div>
       </div>
 
-      {/* Machinery Table */}
+      {/* Machinery Tab */}
       {activeTab === 'machinery' ? (
-        <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-[#17191C] text-white text-xs uppercase">
-                <tr>
-                  <th className="py-3 px-4">Asset Name &amp; Type</th>
-                  <th className="py-3 px-4">Reg / ID</th>
-                  <th className="py-3 px-4 text-right">Hours</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Diesel</th>
-                  <th className="py-3 px-4 text-right">Repair &amp; Service</th>
-                  <th className="py-3 px-4 text-right">Total Cost</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {loading ? (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-gray-500">
-                      Loading machinery...
-                    </td>
-                  </tr>
-                ) : filteredMachinery.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-gray-500">
-                      No machinery added yet. Click “Add Machinery / Asset” to register your crusher, JCB, loader, or generator.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredMachinery.map((m) => {
-                    const st = costStatsByMachinery.get(m.id) || {
-                      diesel: 0,
-                      repair: 0,
-                      service: 0,
-                      total: 0,
-                      count: 0,
-                    };
-                    return (
-                      <tr key={m.id} className="hover:bg-gray-50">
-                        <td className="py-3 px-4">
-                          <p className="font-bold text-[#17191C]">{m.name}</p>
-                          <p className="text-xs text-gray-500">{m.asset_type}</p>
-                        </td>
-                        <td className="py-3 px-4 text-gray-600">
-                          <p className="font-mono text-xs">{m.registration_number || '—'}</p>
-                          {m.identification_details && (
-                            <p className="text-xs text-gray-400">{m.identification_details}</p>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right tabular-nums text-gray-700">
+        viewMode === 'cards' ? (
+          loading ? (
+            <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-500">
+              Loading machinery...
+            </div>
+          ) : filteredMachinery.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-500">
+              No machinery added yet. Click &ldquo;Add Machinery / Asset&rdquo; to register your crusher, JCB, loader, tractor, or generator.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredMachinery.map((m) => {
+                const st = costStatsByMachinery.get(m.id) || emptyAssetStats();
+                return (
+                  <div
+                    key={m.id}
+                    className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between gap-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-base text-[#17191C] truncate">{m.name}</h3>
+                        <p className="text-xs text-gray-500">
+                          {m.asset_type}
+                          {m.registration_number ? ` · ${m.registration_number}` : ''} ·{' '}
                           {formatNumber(m.operating_hours)} hrs
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                              m.status === 'Active'
-                                ? 'bg-emerald-50 text-[#16834A]'
-                                : m.status === 'Under Maintenance'
-                                ? 'bg-amber-50 text-[#E58A24]'
-                                : 'bg-gray-100 text-gray-500'
-                            }`}
-                          >
-                            {m.status === 'Under Maintenance' ? 'Maintenance' : m.status}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right tabular-nums">
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 ${
+                          m.status === 'Active'
+                            ? 'bg-emerald-50 text-[#16834A]'
+                            : m.status === 'Under Maintenance'
+                            ? 'bg-amber-50 text-[#E58A24]'
+                            : 'bg-gray-100 text-gray-500'
+                        }`}
+                      >
+                        {m.status === 'Under Maintenance' ? 'Maintenance' : m.status}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className="bg-amber-50/70 border border-amber-100 rounded-xl p-2.5">
+                        <p className="text-amber-800">Diesel</p>
+                        <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
                           {formatINR(fromPaise(st.diesel))}
-                        </td>
-                        <td className="py-3 px-4 text-right tabular-nums">
+                        </p>
+                      </div>
+                      <div className="bg-yellow-50/70 border border-yellow-100 rounded-xl p-2.5">
+                        <p className="text-yellow-800">Petrol</p>
+                        <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
+                          {formatINR(fromPaise(st.petrol))}
+                        </p>
+                      </div>
+                      <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-2.5">
+                        <p className="text-blue-800">Repair / Service</p>
+                        <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
                           {formatINR(fromPaise(st.repair + st.service))}
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-[#DC3545] tabular-nums">
+                        </p>
+                      </div>
+                      <div className="bg-red-50 border border-red-200 rounded-xl p-2.5">
+                        <p className="text-red-700 font-medium">Total Running Cost</p>
+                        <p className="text-sm font-extrabold text-[#DC3545] tabular-nums mt-0.5">
                           {formatINR(fromPaise(st.total))}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedAsset({ kind: 'machinery', data: m })}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#17191C] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-gray-100">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAsset({ kind: 'machinery', data: m })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#17191C] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Detail Ledger ({st.count})
+                      </button>
+                      {canEditAssets && (
+                        <button
+                          type="button"
+                          onClick={() => openEditMach(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
+          <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-[#17191C] text-white text-xs uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Asset Name &amp; Type</th>
+                    <th className="py-3 px-4">Reg / ID</th>
+                    <th className="py-3 px-4 text-right">Hours</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Diesel</th>
+                    <th className="py-3 px-4 text-right">Petrol</th>
+                    <th className="py-3 px-4 text-right">Repair &amp; Service</th>
+                    <th className="py-3 px-4 text-right">Total Running Cost</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-gray-500">
+                        Loading machinery...
+                      </td>
+                    </tr>
+                  ) : filteredMachinery.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-gray-500">
+                        No machinery added yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredMachinery.map((m) => {
+                      const st = costStatsByMachinery.get(m.id) || emptyAssetStats();
+                      return (
+                        <tr key={m.id} className="hover:bg-gray-50">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-[#17191C]">{m.name}</p>
+                            <p className="text-xs text-gray-500">{m.asset_type}</p>
+                          </td>
+                          <td className="py-3 px-4 text-gray-600">
+                            <p className="font-mono text-xs">{m.registration_number || '—'}</p>
+                            {m.identification_details && (
+                              <p className="text-xs text-gray-400">{m.identification_details}</p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-gray-700">
+                            {formatNumber(m.operating_hours)} hrs
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                m.status === 'Active'
+                                  ? 'bg-emerald-50 text-[#16834A]'
+                                  : m.status === 'Under Maintenance'
+                                  ? 'bg-amber-50 text-[#E58A24]'
+                                  : 'bg-gray-100 text-gray-500'
+                              }`}
                             >
-                              <Eye className="w-3.5 h-3.5" /> Costs ({st.count})
-                            </button>
-                            {canEditAssets && (
+                              {m.status === 'Under Maintenance' ? 'Maintenance' : m.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums">
+                            {formatINR(fromPaise(st.diesel))}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums">
+                            {formatINR(fromPaise(st.petrol))}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums">
+                            {formatINR(fromPaise(st.repair + st.service))}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-[#DC3545] tabular-nums">
+                            {formatINR(fromPaise(st.total))}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => openEditMach(m)}
-                                className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
+                                onClick={() => setSelectedAsset({ kind: 'machinery', data: m })}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#17191C] hover:bg-black text-white text-xs font-semibold cursor-pointer"
                               >
-                                <Edit3 className="w-4 h-4" />
+                                <Eye className="w-3.5 h-3.5" /> Ledger ({st.count})
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                              {canEditAssets && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditMach(m)}
+                                  className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        )
+      ) : viewMode === 'cards' ? (
+        filteredVehicles.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-500">
+            No vehicles registered yet.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredVehicles.map((v) => {
+              const st = costStatsByVehicle.get(v.id) || emptyAssetStats();
+              return (
+                <div
+                  key={v.id}
+                  className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold font-mono text-base text-[#17191C]">
+                        {v.vehicle_number}
+                      </h3>
+                      <p className="text-xs text-gray-500">
+                        {v.vehicle_type} · {v.owner_type}
+                        {v.driver_name ? ` · Driver: ${v.driver_name}` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 ${
+                        v.is_active
+                          ? 'bg-emerald-50 text-[#16834A]'
+                          : 'bg-gray-100 text-gray-500'
+                      }`}
+                    >
+                      {v.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="bg-amber-50/70 border border-amber-100 rounded-xl p-2.5">
+                      <p className="text-amber-800">Diesel</p>
+                      <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
+                        {formatINR(fromPaise(st.diesel))}
+                      </p>
+                    </div>
+                    <div className="bg-yellow-50/70 border border-yellow-100 rounded-xl p-2.5">
+                      <p className="text-yellow-800">Petrol</p>
+                      <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
+                        {formatINR(fromPaise(st.petrol))}
+                      </p>
+                    </div>
+                    <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-2.5">
+                      <p className="text-blue-800">Repair / Service</p>
+                      <p className="text-sm font-bold text-[#17191C] tabular-nums mt-0.5">
+                        {formatINR(fromPaise(st.repair + st.service))}
+                      </p>
+                    </div>
+                    <div className="bg-red-50 border border-red-200 rounded-xl p-2.5">
+                      <p className="text-red-700 font-medium">Total Running Cost</p>
+                      <p className="text-sm font-extrabold text-[#DC3545] tabular-nums mt-0.5">
+                        {formatINR(fromPaise(st.total))}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-gray-100">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAsset({ kind: 'vehicle', data: v })}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#17191C] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Detail Ledger ({st.count})
+                    </button>
+                    {canEditAssets && (
+                      <button
+                        type="button"
+                        onClick={() => openEditVeh(v)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : (
         <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
           <div className="overflow-x-auto">
@@ -680,20 +925,23 @@ export default function MachineryPage() {
                   <th className="py-3 px-4">Type &amp; Ownership</th>
                   <th className="py-3 px-4">Driver</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Linked Cost</th>
+                  <th className="py-3 px-4 text-right">Diesel</th>
+                  <th className="py-3 px-4 text-right">Petrol</th>
+                  <th className="py-3 px-4 text-right">Repair &amp; Service</th>
+                  <th className="py-3 px-4 text-right">Total Running Cost</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filteredVehicles.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-gray-500">
+                    <td colSpan={9} className="py-8 text-center text-gray-500">
                       No vehicles registered yet.
                     </td>
                   </tr>
                 ) : (
                   filteredVehicles.map((v) => {
-                    const st = costStatsByVehicle.get(v.id) || { total: 0, count: 0 };
+                    const st = costStatsByVehicle.get(v.id) || emptyAssetStats();
                     return (
                       <tr key={v.id} className="hover:bg-gray-50">
                         <td className="py-3 px-4 font-bold font-mono text-[#17191C]">
@@ -719,6 +967,15 @@ export default function MachineryPage() {
                             {v.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
+                        <td className="py-3 px-4 text-right tabular-nums">
+                          {formatINR(fromPaise(st.diesel))}
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums">
+                          {formatINR(fromPaise(st.petrol))}
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums">
+                          {formatINR(fromPaise(st.repair + st.service))}
+                        </td>
                         <td className="py-3 px-4 text-right font-bold text-[#DC3545] tabular-nums">
                           {formatINR(fromPaise(st.total))}
                         </td>
@@ -729,7 +986,7 @@ export default function MachineryPage() {
                               onClick={() => setSelectedAsset({ kind: 'vehicle', data: v })}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#17191C] hover:bg-black text-white text-xs font-semibold cursor-pointer"
                             >
-                              <Eye className="w-3.5 h-3.5" /> Costs ({st.count})
+                              <Eye className="w-3.5 h-3.5" /> Ledger ({st.count})
                             </button>
                             {canEditAssets && (
                               <button
@@ -777,7 +1034,7 @@ export default function MachineryPage() {
                   required
                   value={machForm.name}
                   onChange={(e) => setMachForm({ ...machForm, name: e.target.value })}
-                  placeholder="e.g. Primary Jaw Crusher / JCB 3DX"
+                  placeholder="e.g. Crusher Machine / JCB / Tractor 1"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-gray-300"
                 />
               </div>
@@ -789,8 +1046,10 @@ export default function MachineryPage() {
                     onChange={(e) => setMachForm({ ...machForm, asset_type: e.target.value })}
                     className="w-full px-3 py-2.5 rounded-lg border border-gray-300 bg-white"
                   >
-                    {MACHINERY_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
+                    {MACHINERY_ASSET_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -802,7 +1061,9 @@ export default function MachineryPage() {
                     className="w-full px-3 py-2.5 rounded-lg border border-gray-300 bg-white"
                   >
                     {STATUS_OPTIONS.map((s) => (
-                      <option key={s.value} value={s.value}>{s.label}</option>
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -905,7 +1166,9 @@ export default function MachineryPage() {
                     className="w-full px-3 py-2.5 rounded-lg border border-gray-300 bg-white"
                   >
                     {vehicleTypes.map((vt) => (
-                      <option key={vt} value={vt}>{vt}</option>
+                      <option key={vt} value={vt}>
+                        {vt}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -973,7 +1236,7 @@ export default function MachineryPage() {
                   {selectedAsset.kind === 'machinery'
                     ? selectedAsset.data.name
                     : selectedAsset.data.vehicle_number}{' '}
-                  — Operating &amp; Maintenance Log
+                  — Operating &amp; Fuel Ledger
                 </h3>
                 <p className="text-xs text-gray-300">
                   {selectedAsset.kind === 'machinery'
@@ -1007,33 +1270,39 @@ export default function MachineryPage() {
 
             <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
               {/* Cost Breakdown Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3">
-                  <p className="text-xs text-gray-500">Diesel</p>
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-3">
+                  <p className="text-xs text-amber-800">Diesel</p>
                   <p className="text-base font-bold text-[#17191C] tabular-nums">
                     {formatINR(selectedAssetStats.diesel)}
                   </p>
                 </div>
-                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3">
-                  <p className="text-xs text-gray-500">Repair</p>
+                <div className="bg-yellow-50/70 rounded-xl border border-yellow-200 p-3">
+                  <p className="text-xs text-yellow-800">Petrol</p>
+                  <p className="text-base font-bold text-[#17191C] tabular-nums">
+                    {formatINR(selectedAssetStats.petrol)}
+                  </p>
+                </div>
+                <div className="bg-blue-50/70 rounded-xl border border-blue-200 p-3">
+                  <p className="text-xs text-blue-800">Repair</p>
                   <p className="text-base font-bold text-[#17191C] tabular-nums">
                     {formatINR(selectedAssetStats.repair)}
                   </p>
                 </div>
                 <div className="bg-gray-50 rounded-xl border border-gray-200 p-3">
-                  <p className="text-xs text-gray-500">Service &amp; Maint.</p>
+                  <p className="text-xs text-gray-500">Service / Spares</p>
                   <p className="text-base font-bold text-[#17191C] tabular-nums">
                     {formatINR(selectedAssetStats.service)}
                   </p>
                 </div>
                 <div className="bg-gray-50 rounded-xl border border-gray-200 p-3">
-                  <p className="text-xs text-gray-500">Operating / Misc</p>
+                  <p className="text-xs text-gray-500">Other</p>
                   <p className="text-base font-bold text-[#17191C] tabular-nums">
                     {formatINR(selectedAssetStats.other)}
                   </p>
                 </div>
                 <div className="bg-red-50 rounded-xl border border-red-200 p-3 col-span-2 sm:col-span-1">
-                  <p className="text-xs text-red-700">Total Cost</p>
+                  <p className="text-xs text-red-700 font-medium">Total Running</p>
                   <p className="text-base font-extrabold text-[#DC3545] tabular-nums">
                     {formatINR(selectedAssetStats.total)}
                   </p>
@@ -1054,7 +1323,7 @@ export default function MachineryPage() {
                   <p className="font-bold text-[#17191C] text-xs uppercase tracking-wide">
                     Log Expense (writes once to shared Expenses register)
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                     <input
                       type="date"
                       required
@@ -1064,11 +1333,32 @@ export default function MachineryPage() {
                     />
                     <select
                       value={expForm.category}
-                      onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
+                      onChange={(e) => {
+                        const nextCat = e.target.value;
+                        const cfg = getCategoryConfig(nextCat);
+                        setExpForm({
+                          ...expForm,
+                          category: nextCat,
+                          subcategory: cfg.defaultSubcategory,
+                        });
+                      }}
                       className="px-3 py-2 rounded-lg border border-gray-300 bg-white"
                     >
-                      {EXPENSE_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                      {ASSET_EXPENSE_CATEGORIES.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={expForm.subcategory}
+                      onChange={(e) => setExpForm({ ...expForm, subcategory: e.target.value })}
+                      className="px-3 py-2 rounded-lg border border-gray-300 bg-white"
+                    >
+                      {getSubcategoriesForCategory(expForm.category).map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
                       ))}
                     </select>
                     <input
@@ -1095,7 +1385,7 @@ export default function MachineryPage() {
                     <input
                       type="text"
                       required
-                      placeholder="Description (e.g. Hydraulic oil & filter change)"
+                      placeholder="Description (e.g. 50L Diesel / Hydraulic oil & filter change)"
                       value={expForm.description}
                       onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
                       className="px-3 py-2 rounded-lg border border-gray-300 bg-white"
@@ -1133,7 +1423,7 @@ export default function MachineryPage() {
                   <thead className="bg-gray-50 text-xs uppercase text-gray-600 border-b border-gray-200">
                     <tr>
                       <th className="py-2.5 px-3">Date &amp; ID</th>
-                      <th className="py-2.5 px-3">Category</th>
+                      <th className="py-2.5 px-3">Category &amp; Subcategory</th>
                       <th className="py-2.5 px-3">Description</th>
                       <th className="py-2.5 px-3">Mode</th>
                       <th className="py-2.5 px-3 text-right">Amount</th>
@@ -1154,7 +1444,10 @@ export default function MachineryPage() {
                             <p className="font-semibold">{formatDate(e.expense_date, dateFormat)}</p>
                             <p className="text-[11px] text-gray-500 font-mono">{e.expense_code}</p>
                           </td>
-                          <td className="py-2.5 px-3">{e.category}</td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <p className="font-semibold text-[#17191C]">{e.normCategory}</p>
+                            <p className="text-xs text-gray-500">{e.normSubcategory}</p>
+                          </td>
                           <td className="py-2.5 px-3">
                             <p>{e.description}</p>
                             {e.remarks && <p className="text-xs text-gray-500">{e.remarks}</p>}

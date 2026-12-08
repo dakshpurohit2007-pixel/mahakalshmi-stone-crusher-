@@ -6,6 +6,7 @@ import {
   Eye,
   FileText,
   PlusCircle,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -16,7 +17,14 @@ import { supabase } from '../lib/supabase';
 import { formatDate, formatINR, todayISO } from '../lib/formatters';
 import { fromPaise, toPaise } from '../lib/money';
 import { exportExpensesExcel, exportExpensesPDF } from '../lib/exports';
-import { EXPENSE_CATEGORIES } from './AddExpensePage';
+import {
+  EXPENSE_CATEGORIES_CONFIG,
+  EXPENSE_GROUPS,
+  getAllSubcategoryOptions,
+  getCategoryConfig,
+  getSubcategoriesForCategory,
+  normalizeExpenseRecord,
+} from '../lib/expenseCategories';
 
 function startOfWeekISO(weekStartDay = 1) {
   const d = new Date();
@@ -44,6 +52,8 @@ export default function ExpensesPage() {
   // Filters
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [subcategoryFilter, setSubcategoryFilter] = useState('');
+  const [assetFilter, setAssetFilter] = useState(''); // '' | 'none' | 'm:<id>' | 'v:<id>'
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
@@ -83,14 +93,21 @@ export default function ExpensesPage() {
 
       if (expRes.error) throw expRes.error;
       setExpenses(
-        (expRes.data || []).map((e) => ({
-          ...e,
-          assetLabel: e.machinery
-            ? `${e.machinery.name} (${e.machinery.asset_type})`
-            : e.vehicles
-            ? `${e.vehicles.vehicle_number} (${e.vehicles.vehicle_type})`
-            : '',
-        }))
+        (expRes.data || []).map((e) => {
+          const norm = normalizeExpenseRecord(e);
+          return {
+            ...e,
+            normCategory: norm.category,
+            normSubcategory: norm.subcategory,
+            partnerName: norm.partnerName,
+            normGroup: norm.expenseGroup,
+            assetLabel: e.machinery
+              ? `${e.machinery.name} (${e.machinery.asset_type})`
+              : e.vehicles
+              ? `${e.vehicles.vehicle_number} (${e.vehicles.vehicle_type})`
+              : '',
+          };
+        })
       );
       setMachinery(mRes.data || []);
       setVehicles(vRes.data || []);
@@ -104,6 +121,11 @@ export default function ExpensesPage() {
   useEffect(() => {
     loadExpenses();
   }, [businessId]);
+
+  const subcategoryOptions = useMemo(() => {
+    if (categoryFilter) return getSubcategoriesForCategory(categoryFilter);
+    return getAllSubcategoryOptions();
+  }, [categoryFilter]);
 
   const periodTotals = useMemo(() => {
     const today = todayISO();
@@ -131,21 +153,56 @@ export default function ExpensesPage() {
   const filteredExpenses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return expenses.filter((e) => {
-      if (categoryFilter && e.category !== categoryFilter) return false;
+      if (categoryFilter && e.normCategory !== categoryFilter) return false;
+      if (subcategoryFilter && e.normSubcategory !== subcategoryFilter) return false;
+      if (assetFilter === 'none' && (e.machinery_id || e.vehicle_id)) return false;
+      if (assetFilter.startsWith('m:') && e.machinery_id !== assetFilter.slice(2)) return false;
+      if (assetFilter.startsWith('v:') && e.vehicle_id !== assetFilter.slice(2)) return false;
       if (fromDate && e.expense_date < fromDate) return false;
       if (toDate && e.expense_date > toDate) return false;
       if (q) {
-        const hay = `${e.expense_code} ${e.description} ${e.category} ${e.assetLabel} ${e.remarks || ''}`.toLowerCase();
+        const hay = `${e.expense_code} ${e.description} ${e.normCategory} ${e.normSubcategory} ${e.partnerName || ''} ${e.assetLabel} ${e.remarks || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [expenses, search, categoryFilter, fromDate, toDate]);
+  }, [expenses, search, categoryFilter, subcategoryFilter, assetFilter, fromDate, toDate]);
 
   const filteredTotal = useMemo(
     () => fromPaise(filteredExpenses.reduce((sum, e) => sum + toPaise(e.amount), 0)),
     [filteredExpenses]
   );
+
+  // Summary cards: Diesel, Petrol, Partner Withdrawals, Political, Personal (across filtered view)
+  const categorySummaryCards = useMemo(() => {
+    let diesel = 0;
+    let petrol = 0;
+    let partner = 0;
+    let political = 0;
+    let personal = 0;
+
+    filteredExpenses.forEach((e) => {
+      const p = toPaise(e.amount);
+      if (e.normCategory === 'Diesel / Petrol') {
+        if (e.normSubcategory === 'Petrol') petrol += p;
+        else diesel += p;
+      } else if (e.normCategory === 'Partner Withdrawal') {
+        partner += p;
+      } else if (e.normCategory === 'Political') {
+        political += p;
+      } else if (e.normCategory === 'Personal') {
+        personal += p;
+      }
+    });
+
+    return {
+      diesel: fromPaise(diesel),
+      petrol: fromPaise(petrol),
+      partner: fromPaise(partner),
+      political: fromPaise(political),
+      personal: fromPaise(personal),
+    };
+  }, [filteredExpenses]);
 
   const handleViewReceipt = async (receiptPath) => {
     setError('');
@@ -161,10 +218,13 @@ export default function ExpensesPage() {
   };
 
   const openEditModal = (exp) => {
+    const cfg = getCategoryConfig(exp.normCategory);
     setEditItem(exp);
     setEditForm({
       expense_date: exp.expense_date,
-      category: exp.category,
+      category: exp.normCategory,
+      subcategory: exp.normSubcategory || cfg.defaultSubcategory,
+      partner_name: exp.partnerName || '',
       description: exp.description,
       amount: String(exp.amount),
       payment_mode: exp.payment_mode,
@@ -177,8 +237,31 @@ export default function ExpensesPage() {
     });
   };
 
+  const handleEditCategoryChange = (nextCat) => {
+    const cfg = getCategoryConfig(nextCat);
+    const nextSub = cfg.defaultSubcategory;
+    setEditForm((prev) => ({
+      ...prev,
+      category: nextCat,
+      subcategory: nextSub,
+      partner_name:
+        nextCat === 'Partner Withdrawal' ? (nextSub === 'Custom Partner' ? '' : nextSub) : '',
+      asset_ref: cfg.assetMode === 'none' ? '' : prev.asset_ref,
+    }));
+  };
+
   const handleSaveEdit = async (e) => {
     e.preventDefault();
+    const cfg = getCategoryConfig(editForm.category);
+    if (cfg.assetMode === 'required' && !editForm.asset_ref) {
+      showError('Please select a specific Vehicle or Machine for Diesel / Petrol fuel.');
+      return;
+    }
+    if (editForm.category === 'Partner Withdrawal' && !editForm.partner_name.trim()) {
+      showError('Please enter the Partner Name.');
+      return;
+    }
+
     setSavingEdit(true);
     setError('');
     try {
@@ -186,6 +269,11 @@ export default function ExpensesPage() {
       let vehicleId = null;
       if (editForm.asset_ref.startsWith('m:')) machineryId = editForm.asset_ref.slice(2);
       if (editForm.asset_ref.startsWith('v:')) vehicleId = editForm.asset_ref.slice(2);
+
+      const partnerNameToSave =
+        editForm.category === 'Partner Withdrawal'
+          ? editForm.partner_name.trim() || editForm.subcategory
+          : null;
 
       const { error: rpcErr } = await supabase.rpc('update_expense', {
         p_business_id: businessId,
@@ -199,6 +287,9 @@ export default function ExpensesPage() {
         p_vehicle_id: vehicleId,
         p_receipt_path: null,
         p_remarks: editForm.remarks.trim() || null,
+        p_subcategory: editForm.subcategory || null,
+        p_partner_name: partnerNameToSave,
+        p_expense_group: cfg.expenseGroup,
       });
       if (rpcErr) throw rpcErr;
       setEditItem(null);
@@ -237,7 +328,22 @@ export default function ExpensesPage() {
     }
   };
 
-  const filterSummary = `Category: ${categoryFilter || 'All'} | From: ${fromDate || 'Start'} | To: ${toDate || 'Today'}`;
+  const clearFilters = () => {
+    setSearch('');
+    setCategoryFilter('');
+    setSubcategoryFilter('');
+    setAssetFilter('');
+    setFromDate('');
+    setToDate('');
+  };
+
+  const hasActiveFilters = Boolean(
+    search || categoryFilter || subcategoryFilter || assetFilter || fromDate || toDate
+  );
+
+  const filterSummary = `Category: ${categoryFilter || 'All'} | Subcategory: ${
+    subcategoryFilter || 'All'
+  } | From: ${fromDate || 'Start'} | To: ${toDate || 'Today'}`;
 
   return (
     <div className="space-y-5">
@@ -245,7 +351,7 @@ export default function ExpensesPage() {
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#17191C]">Daily Expenses</h1>
           <p className="text-sm text-gray-600">
-            Track diesel, repairs, maintenance, and operating expenses with private receipt records.
+            Filter by category, subcategory, and vehicle/crusher — track operating costs separately from drawings.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -291,19 +397,19 @@ export default function ExpensesPage() {
       {/* Daily / Weekly / Monthly Totals */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-xs text-gray-500">Today&apos;s Expenses</p>
+          <p className="text-xs text-gray-500">Today&apos;s Outflows</p>
           <p className="text-xl font-bold text-[#17191C] tabular-nums mt-1">
             {formatINR(periodTotals.daily)}
           </p>
         </div>
         <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-xs text-gray-500">This Week&apos;s Expenses</p>
+          <p className="text-xs text-gray-500">This Week&apos;s Outflows</p>
           <p className="text-xl font-bold text-[#17191C] tabular-nums mt-1">
             {formatINR(periodTotals.weekly)}
           </p>
         </div>
         <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-xs text-gray-500">This Month&apos;s Expenses</p>
+          <p className="text-xs text-gray-500">This Month&apos;s Outflows</p>
           <p className="text-xl font-bold text-[#17191C] tabular-nums mt-1">
             {formatINR(periodTotals.monthly)}
           </p>
@@ -316,42 +422,135 @@ export default function ExpensesPage() {
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="bg-white rounded-2xl border border-gray-200 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="relative lg:col-span-2">
-          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search description, expense ID, asset..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#E58A24]"
-          />
+      {/* Category Summary Strip: Diesel, Petrol, Partner Withdrawals, Political, Personal */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="bg-amber-50/70 rounded-xl border border-amber-200 p-3.5">
+          <p className="text-xs font-medium text-amber-800">Diesel (Fuel)</p>
+          <p className="text-lg font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(categorySummaryCards.diesel)}
+          </p>
         </div>
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm"
-        >
-          <option value="">All Categories</option>
-          {EXPENSE_CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-        <input
-          type="date"
-          value={fromDate}
-          onChange={(e) => setFromDate(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-gray-300 text-sm"
-        />
-        <input
-          type="date"
-          value={toDate}
-          onChange={(e) => setToDate(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-gray-300 text-sm"
-        />
+        <div className="bg-yellow-50/70 rounded-xl border border-yellow-200 p-3.5">
+          <p className="text-xs font-medium text-yellow-800">Petrol (Fuel)</p>
+          <p className="text-lg font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(categorySummaryCards.petrol)}
+          </p>
+        </div>
+        <div className="bg-purple-50/70 rounded-xl border border-purple-200 p-3.5">
+          <p className="text-xs font-medium text-purple-800">Partner Withdrawals</p>
+          <p className="text-lg font-bold text-purple-900 tabular-nums mt-0.5">
+            {formatINR(categorySummaryCards.partner)}
+          </p>
+        </div>
+        <div className="bg-orange-50/70 rounded-xl border border-orange-200 p-3.5">
+          <p className="text-xs font-medium text-orange-800">Political</p>
+          <p className="text-lg font-bold text-[#17191C] tabular-nums mt-0.5">
+            {formatINR(categorySummaryCards.political)}
+          </p>
+        </div>
+        <div className="bg-pink-50/70 rounded-xl border border-pink-200 p-3.5 col-span-2 sm:col-span-1">
+          <p className="text-xs font-medium text-pink-800">Personal</p>
+          <p className="text-lg font-bold text-pink-900 tabular-nums mt-0.5">
+            {formatINR(categorySummaryCards.personal)}
+          </p>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="relative lg:col-span-2">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search description, partner, ID, vehicle..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#E58A24]"
+            />
+          </div>
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setSubcategoryFilter('');
+            }}
+            className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm"
+          >
+            <option value="">All Categories</option>
+            {EXPENSE_CATEGORIES_CONFIG.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={subcategoryFilter}
+            onChange={(e) => setSubcategoryFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm"
+          >
+            <option value="">All Subcategories</option>
+            {subcategoryOptions.map((sub) => (
+              <option key={sub} value={sub}>
+                {sub}
+              </option>
+            ))}
+          </select>
+          <select
+            value={assetFilter}
+            onChange={(e) => setAssetFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm lg:col-span-2"
+          >
+            <option value="">All Vehicles &amp; Crushers</option>
+            <option value="none">General / Not Linked to Vehicle</option>
+            {machinery.length > 0 && (
+              <optgroup label="Machinery & Plant Assets">
+                {machinery.map((m) => (
+                  <option key={m.id} value={`m:${m.id}`}>
+                    {m.name} ({m.asset_type})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {vehicles.length > 0 && (
+              <optgroup label="Registered Vehicles">
+                {vehicles.map((v) => (
+                  <option key={v.id} value={`v:${v.id}`}>
+                    {v.vehicle_number} ({v.vehicle_type})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-xs text-gray-500">From:</span>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm"
+            />
+            <span className="text-xs text-gray-500">To:</span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm"
+            />
+          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Clear Filters
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Expense Table */}
@@ -361,8 +560,8 @@ export default function ExpensesPage() {
             <thead className="bg-[#17191C] text-white text-xs uppercase">
               <tr>
                 <th className="py-3 px-4">Date &amp; ID</th>
-                <th className="py-3 px-4">Category</th>
-                <th className="py-3 px-4">Description &amp; Asset</th>
+                <th className="py-3 px-4">Category &amp; Subcategory</th>
+                <th className="py-3 px-4">Description &amp; Vehicle / Partner</th>
                 <th className="py-3 px-4">Mode</th>
                 <th className="py-3 px-4 text-right">Amount</th>
                 <th className="py-3 px-4 text-center">Receipt</th>
@@ -383,68 +582,90 @@ export default function ExpensesPage() {
                   </td>
                 </tr>
               ) : (
-                filteredExpenses.map((e) => (
-                  <tr key={e.id} className="hover:bg-gray-50">
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <p className="font-semibold text-[#17191C]">
-                        {formatDate(e.expense_date, dateFormat)}
-                      </p>
-                      <p className="text-[11px] text-gray-500 font-mono">{e.expense_code}</p>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-[#17191C]">
-                        {e.category}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-[#17191C]">{e.description}</p>
-                      {(e.assetLabel || e.remarks) && (
-                        <p className="text-xs text-gray-500">
-                          {[e.assetLabel, e.remarks].filter(Boolean).join(' · ')}
+                filteredExpenses.map((e) => {
+                  const cfg = getCategoryConfig(e.normCategory);
+                  const isDrawing = e.normGroup === EXPENSE_GROUPS.NON_OPERATING_DRAWING;
+                  return (
+                    <tr key={e.id} className="hover:bg-gray-50">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <p className="font-semibold text-[#17191C]">
+                          {formatDate(e.expense_date, dateFormat)}
                         </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap text-gray-600">{e.payment_mode}</td>
-                    <td className="py-3 px-4 text-right font-bold text-[#DC3545] tabular-nums whitespace-nowrap">
-                      {formatINR(e.amount)}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      {e.receipt_path ? (
-                        <button
-                          type="button"
-                          onClick={() => handleViewReceipt(e.receipt_path)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-[#E58A24] hover:bg-amber-100 text-xs font-semibold cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </button>
-                      ) : (
-                        <span className="text-xs text-gray-400">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(e)}
-                          title="Edit Expense"
-                          className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        {isOwner && (
+                        <p className="text-[11px] text-gray-500 font-mono">{e.expense_code}</p>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${cfg.badgeClass}`}>
+                            {e.normCategory}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium text-gray-700">
+                              {e.normSubcategory}
+                            </span>
+                            {isDrawing && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-semibold">
+                                Cash Flow Only
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-[#17191C]">{e.description}</p>
+                        {(e.assetLabel || e.partnerName || e.remarks) && (
+                          <p className="text-xs text-gray-500">
+                            {[
+                              e.assetLabel,
+                              e.partnerName ? `Partner: ${e.partnerName}` : '',
+                              e.remarks,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-gray-600">{e.payment_mode}</td>
+                      <td className="py-3 px-4 text-right font-bold text-[#DC3545] tabular-nums whitespace-nowrap">
+                        {formatINR(e.amount)}
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        {e.receipt_path ? (
                           <button
                             type="button"
-                            onClick={() => setDeleteItem(e)}
-                            title="Delete / Reverse Expense (Owner)"
-                            className="p-1.5 rounded-lg text-gray-500 hover:bg-red-50 hover:text-[#DC3545] cursor-pointer"
+                            onClick={() => handleViewReceipt(e.receipt_path)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-[#E58A24] hover:bg-amber-100 text-xs font-semibold cursor-pointer"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" /> View
                           </button>
+                        ) : (
+                          <span className="text-xs text-gray-400">—</span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(e)}
+                            title="Edit Expense"
+                            className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-50 hover:text-[#E58A24] cursor-pointer"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteItem(e)}
+                              title="Delete / Reverse Expense (Owner)"
+                              className="p-1.5 rounded-lg text-gray-500 hover:bg-red-50 hover:text-[#DC3545] cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -477,15 +698,91 @@ export default function ExpensesPage() {
                   <label className="block font-medium text-gray-700 mb-1">Category</label>
                   <select
                     value={editForm.category}
-                    onChange={(e) => setEditForm({ ...editForm, category: e.target.value })}
+                    onChange={(e) => handleEditCategoryChange(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-white"
                   >
-                    {EXPENSE_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>{c}</option>
+                    {EXPENSE_CATEGORIES_CONFIG.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
                     ))}
                   </select>
                 </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-gray-700 mb-1">Subcategory</label>
+                  <select
+                    value={editForm.subcategory}
+                    onChange={(e) => {
+                      const sub = e.target.value;
+                      setEditForm((prev) => ({
+                        ...prev,
+                        subcategory: sub,
+                        partner_name:
+                          prev.category === 'Partner Withdrawal'
+                            ? sub === 'Custom Partner'
+                              ? ''
+                              : sub
+                            : prev.partner_name,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-white"
+                  >
+                    {getSubcategoriesForCategory(editForm.category).map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {editForm.category === 'Partner Withdrawal' && (
+                  <div>
+                    <label className="block font-medium text-gray-700 mb-1">Partner Name</label>
+                    <input
+                      type="text"
+                      required={editForm.subcategory === 'Custom Partner'}
+                      value={editForm.partner_name}
+                      onChange={(e) => setEditForm({ ...editForm, partner_name: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-gray-300"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {getCategoryConfig(editForm.category).assetMode !== 'none' && (
+                <div>
+                  <label className="block font-medium text-gray-700 mb-1">
+                    Vehicle / Machine{' '}
+                    {getCategoryConfig(editForm.category).assetMode === 'required' ? '*' : ''}
+                  </label>
+                  <select
+                    required={getCategoryConfig(editForm.category).assetMode === 'required'}
+                    value={editForm.asset_ref}
+                    onChange={(e) => setEditForm({ ...editForm, asset_ref: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-white"
+                  >
+                    <option value="">
+                      {getCategoryConfig(editForm.category).assetMode === 'required'
+                        ? '— Select Vehicle or Machine —'
+                        : 'General / None'}
+                    </option>
+                    {machinery.map((m) => (
+                      <option key={m.id} value={`m:${m.id}`}>
+                        {m.name} ({m.asset_type})
+                      </option>
+                    ))}
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={`v:${v.id}`}>
+                        {v.vehicle_number} ({v.vehicle_type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Description</label>
                 <input
@@ -496,6 +793,7 @@ export default function ExpensesPage() {
                   className="w-full px-3 py-2 rounded-lg border border-gray-300"
                 />
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-gray-700 mb-1">Amount (₹)</label>
@@ -522,22 +820,7 @@ export default function ExpensesPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block font-medium text-gray-700 mb-1">Machinery / Vehicle</label>
-                <select
-                  value={editForm.asset_ref}
-                  onChange={(e) => setEditForm({ ...editForm, asset_ref: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-white"
-                >
-                  <option value="">None</option>
-                  {machinery.map((m) => (
-                    <option key={m.id} value={`m:${m.id}`}>{m.name} ({m.asset_type})</option>
-                  ))}
-                  {vehicles.map((v) => (
-                    <option key={v.id} value={`v:${v.id}`}>{v.vehicle_number} ({v.vehicle_type})</option>
-                  ))}
-                </select>
-              </div>
+
               <div>
                 <label className="block font-medium text-gray-700 mb-1">Remarks</label>
                 <input
@@ -547,6 +830,7 @@ export default function ExpensesPage() {
                   className="w-full px-3 py-2 rounded-lg border border-gray-300"
                 />
               </div>
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"

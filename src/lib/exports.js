@@ -100,20 +100,24 @@ export function exportExpensesPDF({
 
   autoTable(doc, {
     startY: 28,
-    head: [['Expense ID', 'Date', 'Category', 'Description', 'Mode', 'Machinery / Vehicle', 'Amount', 'Remarks']],
+    head: [['Expense ID', 'Date', 'Category', 'Subcategory / Partner', 'Group', 'Description', 'Mode', 'Vehicle / Machine', 'Amount', 'Remarks']],
     body: expenses.map((e) => [
       e.expense_code,
       formatDate(e.expense_date, dateFormat),
-      e.category,
+      e.normCategory || e.category,
+      [e.normSubcategory || e.subcategory, e.partnerName || e.partner_name].filter(Boolean).join(' / ') || '-',
+      e.normGroup === 'NON_OPERATING_DRAWING' || e.expense_group === 'NON_OPERATING_DRAWING'
+        ? 'Drawing/Personal'
+        : 'Operating',
       e.description,
       e.payment_mode,
       e.assetLabel || '-',
       pdfMoney(e.amount),
       e.remarks || '-',
     ]),
-    styles: { fontSize: 8, cellPadding: 2.5 },
+    styles: { fontSize: 7.5, cellPadding: 2.2 },
     headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
-    columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: { 8: { halign: 'right', fontStyle: 'bold' } },
     margin: { left: 14, right: 14 },
   });
 
@@ -124,10 +128,16 @@ export function exportExpensesExcel({ expenses, dateFormat = 'DD/MM/YYYY' }) {
   const rows = expenses.map((e) => ({
     'Expense ID': e.expense_code,
     Date: formatDate(e.expense_date, dateFormat),
-    Category: e.category,
+    Category: e.normCategory || e.category,
+    Subcategory: e.normSubcategory || e.subcategory || '',
+    'Partner Name': e.partnerName || e.partner_name || '',
+    'Expense Group':
+      e.normGroup === 'NON_OPERATING_DRAWING' || e.expense_group === 'NON_OPERATING_DRAWING'
+        ? 'Drawing / Personal'
+        : 'Crusher Operating',
     Description: e.description,
     'Payment Mode': e.payment_mode,
-    'Machinery / Vehicle': e.assetLabel || '',
+    'Vehicle / Machine': e.assetLabel || '',
     'Amount (INR)': Number(e.amount),
     Remarks: e.remarks || '',
   }));
@@ -375,7 +385,9 @@ export function exportFinancialReportPDF({
   reportTitle,
   periodLabel,
   summary,
-  expenseBreakdown,
+  operatingBreakdown = [],
+  drawingBreakdown = [],
+  expenseBreakdown = [],
   dateFormat = 'DD/MM/YYYY',
 }) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -392,7 +404,7 @@ export function exportFinancialReportPDF({
 
   doc.setTextColor(23, 25, 28);
   doc.setFontSize(11);
-  doc.text('Financial Summary (No Double-Counting)', 14, 35);
+  doc.text('Financial Summary (Operating Profit vs. Cash Flow)', 14, 35);
   doc.setFontSize(8.5);
   doc.setTextColor(90, 95, 102);
   doc.text(`Generated: ${formatDate(new Date().toISOString(), dateFormat)}`, 14, 40);
@@ -409,41 +421,87 @@ export function exportFinancialReportPDF({
       ['Later Customer Khata Collections (Cash Flow Only)', pdfMoney(summary.khataCollections)],
       ['Total Customer Payments Received (Cash Inflow)', pdfMoney(summary.totalCashReceived)],
       ['Current Total Customer Outstanding (All-Time)', pdfMoney(summary.customerOutstanding)],
-      ['Total Business Expenses', pdfMoney(summary.totalExpenses)],
+      ['Crusher Operating Expenses (Fuel, Repair, Operating, Political, Misc)', pdfMoney(summary.operatingExpenses ?? summary.totalExpenses)],
       ['Salary Expense (Earned in Period)', pdfMoney(summary.salaryExpense)],
+      ['Net Crusher Profit (Sales - Operating Expenses - Salary Expense)', pdfMoney(summary.operatingResult)],
+      ['Partner Withdrawals (Non-Operating)', pdfMoney(summary.partnerWithdrawals ?? 0)],
+      ['Personal Expenses (Non-Operating)', pdfMoney(summary.personalExpenses ?? 0)],
       ['Salary Cash Paid (Payouts in Period)', pdfMoney(summary.salaryPaid)],
-      ['Operating Result (Sales - Expenses - Salary Expense)', pdfMoney(summary.operatingResult)],
-      ['Net Cash Flow (Inflow - Expenses - Salary Paid)', pdfMoney(summary.netCashFlow)],
+      ['Net Period Cash Flow (Inflow - All Outflows)', pdfMoney(summary.netCashFlow)],
+      ...(summary.closingCashRemaining !== undefined
+        ? [
+            ['Actual Cash Remaining in Hand (All-Time Closing)', pdfMoney(summary.closingCashInHand ?? 0)],
+            ['Actual Bank / UPI Balance (All-Time Closing)', pdfMoney(summary.closingCashInBank ?? 0)],
+            ['Total Actual Cash Remaining (Hand + Bank)', pdfMoney(summary.closingCashRemaining)],
+          ]
+        : []),
     ],
-    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    styles: { fontSize: 8.2, cellPadding: 2.2 },
     headStyles: { fillColor: [23, 25, 28], textColor: [255, 255, 255] },
     columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
     margin: { left: 14, right: 14 },
   });
 
-  const nextY = (doc.lastAutoTable?.finalY || 140) + 10;
+  const opRows = operatingBreakdown.length > 0 ? operatingBreakdown : expenseBreakdown;
+  const opTableBody = [];
+  opRows.forEach((row) => {
+    opTableBody.push([row.category, String(row.count), pdfMoney(row.amount)]);
+    (row.subcategories || []).forEach((sub) => {
+      opTableBody.push([`   ↳ ${sub.subcategory}`, String(sub.count), pdfMoney(sub.amount)]);
+    });
+  });
+
+  const nextY = (doc.lastAutoTable?.finalY || 140) + 8;
   doc.setFontSize(11);
   doc.setTextColor(23, 25, 28);
-  doc.text('Expense Breakdown by Category', 14, nextY);
+  doc.text('Crusher Operating Expenses Breakdown', 14, nextY);
 
   autoTable(doc, {
-    startY: nextY + 4,
-    head: [['Category', 'Count', 'Total Amount']],
-    body: expenseBreakdown.map((row) => [
-      row.category,
-      String(row.count),
-      pdfMoney(row.amount),
-    ]),
-    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    startY: nextY + 3,
+    head: [['Category / Subcategory', 'Count', 'Total Amount']],
+    body: opTableBody,
+    styles: { fontSize: 8, cellPadding: 2.2 },
     headStyles: { fillColor: [229, 138, 36], textColor: [255, 255, 255] },
     columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right', fontStyle: 'bold' } },
     margin: { left: 14, right: 14 },
   });
 
+  if (drawingBreakdown.length > 0) {
+    const drawBody = [];
+    drawingBreakdown.forEach((row) => {
+      drawBody.push([row.category, String(row.count), pdfMoney(row.amount)]);
+      (row.subcategories || []).forEach((sub) => {
+        drawBody.push([`   ↳ ${sub.subcategory}`, String(sub.count), pdfMoney(sub.amount)]);
+      });
+    });
+
+    const nextY2 = (doc.lastAutoTable?.finalY || 200) + 8;
+    doc.setFontSize(11);
+    doc.setTextColor(23, 25, 28);
+    doc.text('Partner Withdrawals & Personal Expenses (Non-Operating)', 14, nextY2);
+
+    autoTable(doc, {
+      startY: nextY2 + 3,
+      head: [['Category / Subcategory', 'Count', 'Total Amount']],
+      body: drawBody,
+      styles: { fontSize: 8, cellPadding: 2.2 },
+      headStyles: { fillColor: [107, 33, 168], textColor: [255, 255, 255] },
+      columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right', fontStyle: 'bold' } },
+      margin: { left: 14, right: 14 },
+    });
+  }
+
   doc.save(`financial_report_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
-export function exportFinancialReportExcel({ reportTitle, periodLabel, summary, expenseBreakdown }) {
+export function exportFinancialReportExcel({
+  reportTitle,
+  periodLabel,
+  summary,
+  operatingBreakdown = [],
+  drawingBreakdown = [],
+  expenseBreakdown = [],
+}) {
   const summaryRows = [
     { Report: reportTitle, Period: periodLabel, Metric: 'Total Trips', Value: summary.tripCount },
     { Report: reportTitle, Period: periodLabel, Metric: 'Total CFT Sold', Value: summary.totalCft },
@@ -453,18 +511,43 @@ export function exportFinancialReportExcel({ reportTitle, periodLabel, summary, 
     { Report: reportTitle, Period: periodLabel, Metric: 'Later Khata Collections (INR)', Value: summary.khataCollections },
     { Report: reportTitle, Period: periodLabel, Metric: 'Total Customer Cash Inflow (INR)', Value: summary.totalCashReceived },
     { Report: reportTitle, Period: periodLabel, Metric: 'Total Customer Outstanding (INR)', Value: summary.customerOutstanding },
-    { Report: reportTitle, Period: periodLabel, Metric: 'Business Expenses (INR)', Value: summary.totalExpenses },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Crusher Operating Expenses (INR)', Value: summary.operatingExpenses ?? summary.totalExpenses },
     { Report: reportTitle, Period: periodLabel, Metric: 'Salary Expense (INR)', Value: summary.salaryExpense },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Net Crusher Profit (INR)', Value: summary.operatingResult },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Partner Withdrawals (INR)', Value: summary.partnerWithdrawals ?? 0 },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Personal Expenses (INR)', Value: summary.personalExpenses ?? 0 },
     { Report: reportTitle, Period: periodLabel, Metric: 'Salary Paid (INR)', Value: summary.salaryPaid },
-    { Report: reportTitle, Period: periodLabel, Metric: 'Operating Result (INR)', Value: summary.operatingResult },
-    { Report: reportTitle, Period: periodLabel, Metric: 'Net Cash Flow (INR)', Value: summary.netCashFlow },
+    { Report: reportTitle, Period: periodLabel, Metric: 'Net Period Cash Flow (INR)', Value: summary.netCashFlow },
+    ...(summary.closingCashRemaining !== undefined
+      ? [
+          { Report: reportTitle, Period: periodLabel, Metric: 'Actual Cash in Hand Closing (INR)', Value: summary.closingCashInHand ?? 0 },
+          { Report: reportTitle, Period: periodLabel, Metric: 'Actual Bank / UPI Closing (INR)', Value: summary.closingCashInBank ?? 0 },
+          { Report: reportTitle, Period: periodLabel, Metric: 'Total Actual Cash Remaining (INR)', Value: summary.closingCashRemaining },
+        ]
+      : []),
   ];
 
-  const catRows = expenseBreakdown.map((r) => ({
-    Category: r.category,
-    Transactions: r.count,
-    'Total Amount (INR)': r.amount,
-  }));
+  const allCats = [...operatingBreakdown, ...drawingBreakdown];
+  const sourceCats = allCats.length > 0 ? allCats : expenseBreakdown;
+  const catRows = [];
+  sourceCats.forEach((r) => {
+    catRows.push({
+      Group: r.expenseGroup === 'NON_OPERATING_DRAWING' ? 'Drawing / Personal' : 'Crusher Operating',
+      Category: r.category,
+      Subcategory: '(Total)',
+      Transactions: r.count,
+      'Total Amount (INR)': r.amount,
+    });
+    (r.subcategories || []).forEach((s) => {
+      catRows.push({
+        Group: r.expenseGroup === 'NON_OPERATING_DRAWING' ? 'Drawing / Personal' : 'Crusher Operating',
+        Category: r.category,
+        Subcategory: s.subcategory,
+        Transactions: s.count,
+        'Total Amount (INR)': s.amount,
+      });
+    });
+  });
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Summary');

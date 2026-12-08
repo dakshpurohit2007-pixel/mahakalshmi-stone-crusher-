@@ -1,13 +1,14 @@
 import { fromPaise, toPaise } from './money.js';
 import { todayISO } from './formatters.js';
+import {
+  ALL_EXPENSE_CATEGORIES,
+  EXPENSE_GROUPS,
+  NON_OPERATING_EXPENSE_CATEGORIES,
+  OPERATING_EXPENSE_CATEGORIES,
+  normalizeExpenseRecord,
+} from './expenseCategories.js';
 
-export const ALL_EXPENSE_CATEGORIES = [
-  'Diesel',
-  'Repair',
-  'Service and maintenance',
-  'Operating cost',
-  'Miscellaneous',
-];
+export { ALL_EXPENSE_CATEGORIES };
 
 export function toLocalISO(d) {
   const yyyy = d.getFullYear();
@@ -76,6 +77,66 @@ export function computeCustomerOutstanding(customers, sales, customerPayments) {
   };
 }
 
+export function computeCashBalancesUpTo({
+  endDate,
+  trips = [],
+  customerPayments = [],
+  expenses = [],
+  salaryPayments = [],
+}) {
+  const upTo = (d) => Boolean(d) && (!endDate || d <= endDate);
+  let handInPaise = 0;
+  let bankInPaise = 0;
+  let handOutPaise = 0;
+  let bankOutPaise = 0;
+
+  const addIn = (mode, amt) => {
+    const p = toPaise(amt);
+    if (p <= 0) return;
+    if (mode === 'Cash') handInPaise += p;
+    else if (mode === 'UPI' || mode === 'Bank transfer') bankInPaise += p;
+  };
+
+  const addOut = (mode, amt) => {
+    const p = toPaise(amt);
+    if (p <= 0) return;
+    if (mode === 'Cash') handOutPaise += p;
+    else bankOutPaise += p;
+  };
+
+  trips.forEach((t) => {
+    if (upTo(t.trip_date) && Number(t.amount_received) > 0) {
+      addIn(t.payment_mode, t.amount_received);
+    }
+  });
+
+  customerPayments.forEach((p) => {
+    if (upTo(p.payment_date) && !p.is_adjustment) {
+      addIn(p.payment_mode, p.amount);
+    }
+  });
+
+  expenses.forEach((e) => {
+    if (upTo(e.expense_date)) {
+      addOut(e.payment_mode, e.amount);
+    }
+  });
+
+  salaryPayments.forEach((sp) => {
+    if (upTo(sp.payment_date)) {
+      addOut(sp.payment_mode, sp.amount);
+    }
+  });
+
+  const cashInHand = fromPaise(handInPaise - handOutPaise);
+  const cashInBank = fromPaise(bankInPaise - bankOutPaise);
+  return {
+    cashInHand,
+    cashInBank,
+    totalCashRemaining: fromPaise(handInPaise - handOutPaise + (bankInPaise - bankOutPaise)),
+  };
+}
+
 export function computePeriodMetrics({
   start,
   end,
@@ -115,18 +176,84 @@ export function computePeriodMetrics({
     khataCollectionsPaise += toPaise(p.amount);
   });
 
-  const catMap = new Map(ALL_EXPENSE_CATEGORIES.map((c) => [c, { category: c, count: 0, paise: 0 }]));
-  let totalExpensesPaise = 0;
+  const catMap = new Map(
+    ALL_EXPENSE_CATEGORIES.map((c) => [
+      c,
+      {
+        category: c,
+        expenseGroup: NON_OPERATING_EXPENSE_CATEGORIES.includes(c)
+          ? EXPENSE_GROUPS.NON_OPERATING_DRAWING
+          : EXPENSE_GROUPS.BUSINESS_OPERATING,
+        count: 0,
+        paise: 0,
+        subMap: new Map(),
+      },
+    ])
+  );
+
+  let operatingExpensesPaise = 0;
+  let partnerWithdrawalsPaise = 0;
+  let personalExpensesPaise = 0;
+  let dieselPaise = 0;
+  let petrolPaise = 0;
+  let repairMaintenancePaise = 0;
+  let operatingCostPaise = 0;
+  let politicalPaise = 0;
+  let miscPaise = 0;
+  const partnerMap = new Map();
+
   rangeExpenses.forEach((e) => {
     const p = toPaise(e.amount);
-    totalExpensesPaise += p;
-    const entry = catMap.get(e.category) || { category: e.category, count: 0, paise: 0 };
+    const norm = normalizeExpenseRecord(e);
+    const entry = catMap.get(norm.category) || {
+      category: norm.category,
+      expenseGroup: norm.expenseGroup,
+      count: 0,
+      paise: 0,
+      subMap: new Map(),
+    };
     entry.count += 1;
     entry.paise += p;
-    catMap.set(e.category, entry);
+
+    const subKey = norm.subcategory || 'General';
+    const subEntry = entry.subMap.get(subKey) || { subcategory: subKey, count: 0, paise: 0 };
+    subEntry.count += 1;
+    subEntry.paise += p;
+    entry.subMap.set(subKey, subEntry);
+    catMap.set(norm.category, entry);
+
+    if (norm.expenseGroup === EXPENSE_GROUPS.NON_OPERATING_DRAWING) {
+      if (norm.category === 'Partner Withdrawal') {
+        partnerWithdrawalsPaise += p;
+        const pName = norm.partnerName || norm.subcategory || 'Unspecified Partner';
+        const pEntry = partnerMap.get(pName) || { partnerName: pName, count: 0, paise: 0 };
+        pEntry.count += 1;
+        pEntry.paise += p;
+        partnerMap.set(pName, pEntry);
+      } else {
+        personalExpensesPaise += p;
+      }
+    } else {
+      operatingExpensesPaise += p;
+      if (norm.category === 'Diesel / Petrol') {
+        if (norm.subcategory === 'Petrol') petrolPaise += p;
+        else dieselPaise += p;
+      } else if (norm.category === 'Repair & Maintenance') {
+        repairMaintenancePaise += p;
+      } else if (norm.category === 'Operating Cost') {
+        operatingCostPaise += p;
+      } else if (norm.category === 'Political') {
+        politicalPaise += p;
+      } else {
+        miscPaise += p;
+      }
+    }
   });
 
-  // Accrued salary expense for weeks ending in range (excludes previous_pending to avoid double counting!)
+  const nonOperatingDrawingsPaise = partnerWithdrawalsPaise + personalExpensesPaise;
+  const totalCashOutflowExpensesPaise = operatingExpensesPaise + nonOperatingDrawingsPaise;
+
+  // Accrued salary expense for weeks ending in range (excludes previous_pending to avoid double counting)
   let salaryExpensePaise = 0;
   let salaryTotalPayablePaise = 0;
   let salaryPendingPaise = 0;
@@ -151,9 +278,39 @@ export function computePeriodMetrics({
       : salaryPaidPaise
     : salaryExpensePaise;
 
-  const operatingResultPaise = salesRevenuePaise - totalExpensesPaise - salaryForOperatingPaise;
+  // Crusher Operating Profit excludes Partner Withdrawals & Personal Expenses
+  const operatingResultPaise = salesRevenuePaise - operatingExpensesPaise - salaryForOperatingPaise;
   const totalCashReceivedPaise = onTripCashPaise + khataCollectionsPaise;
-  const netCashFlowPaise = totalCashReceivedPaise - totalExpensesPaise - salaryPaidPaise;
+  const cashBeforeDrawingsPaise = totalCashReceivedPaise - operatingExpensesPaise - salaryPaidPaise;
+  const netCashFlowPaise = cashBeforeDrawingsPaise - nonOperatingDrawingsPaise;
+
+  const toBreakdownList = (categories) =>
+    categories.map((cat) => {
+      const r = catMap.get(cat) || {
+        category: cat,
+        expenseGroup: NON_OPERATING_EXPENSE_CATEGORIES.includes(cat)
+          ? EXPENSE_GROUPS.NON_OPERATING_DRAWING
+          : EXPENSE_GROUPS.BUSINESS_OPERATING,
+        count: 0,
+        paise: 0,
+        subMap: new Map(),
+      };
+      return {
+        category: r.category,
+        expenseGroup: r.expenseGroup,
+        count: r.count,
+        amount: fromPaise(r.paise),
+        subcategories: Array.from(r.subMap.values()).map((s) => ({
+          subcategory: s.subcategory,
+          count: s.count,
+          amount: fromPaise(s.paise),
+        })),
+      };
+    });
+
+  const operatingExpenseBreakdown = toBreakdownList(OPERATING_EXPENSE_CATEGORIES);
+  const drawingBreakdown = toBreakdownList(NON_OPERATING_EXPENSE_CATEGORIES);
+  const expenseBreakdown = [...operatingExpenseBreakdown, ...drawingBreakdown];
 
   return {
     tripCount: rangeTrips.length,
@@ -163,17 +320,39 @@ export function computePeriodMetrics({
     creditSales: fromPaise(creditSalesPaise),
     khataCollections: fromPaise(khataCollectionsPaise),
     totalCashReceived: fromPaise(totalCashReceivedPaise),
-    totalExpenses: fromPaise(totalExpensesPaise),
+    // Expense totals (operatingExpenses excludes Partner Withdrawals & Personal)
+    totalExpenses: fromPaise(operatingExpensesPaise),
+    operatingExpenses: fromPaise(operatingExpensesPaise),
+    partnerWithdrawals: fromPaise(partnerWithdrawalsPaise),
+    personalExpenses: fromPaise(personalExpensesPaise),
+    nonOperatingDrawings: fromPaise(nonOperatingDrawingsPaise),
+    totalCashOutflowExpenses: fromPaise(totalCashOutflowExpensesPaise),
+    // Granular operating totals
+    dieselTotal: fromPaise(dieselPaise),
+    petrolTotal: fromPaise(petrolPaise),
+    fuelTotal: fromPaise(dieselPaise + petrolPaise),
+    repairMaintenanceTotal: fromPaise(repairMaintenancePaise),
+    operatingCostTotal: fromPaise(operatingCostPaise),
+    politicalTotal: fromPaise(politicalPaise),
+    miscTotal: fromPaise(miscPaise),
+    // Salaries & Profit vs Cash Flow
     salaryExpense: fromPaise(salaryExpensePaise),
     salaryTotalPayable: fromPaise(salaryTotalPayablePaise),
     salaryPaid: fromPaise(salaryPaidPaise),
     salaryPending: fromPaise(salaryPendingPaise),
     operatingResult: fromPaise(operatingResultPaise),
+    cashBeforeDrawings: fromPaise(cashBeforeDrawingsPaise),
     netCashFlow: fromPaise(netCashFlowPaise),
-    expenseBreakdown: Array.from(catMap.values()).map((r) => ({
-      category: r.category,
-      count: r.count,
-      amount: fromPaise(r.paise),
-    })),
+    // Breakdowns
+    expenseBreakdown,
+    operatingExpenseBreakdown,
+    drawingBreakdown,
+    partnerBreakdown: Array.from(partnerMap.values())
+      .map((p) => ({
+        partnerName: p.partnerName,
+        count: p.count,
+        amount: fromPaise(p.paise),
+      }))
+      .sort((a, b) => b.amount - a.amount),
   };
 }
